@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import probatio
 import pytest
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import Unauthorized
@@ -158,3 +159,249 @@ async def test_get_clips_raises_unauthorized_for_non_admin_user(
             return_response=True,
             context=Context(user_id=hass_read_only_user.id),
         )
+
+
+async def _call_get_clips(hass: HomeAssistant, data: dict) -> dict:
+    """Call get_clips and return its response."""
+    result = await hass.services.async_call(
+        DOMAIN,
+        "get_clips",
+        data,
+        blocking=True,
+        return_response=True,
+    )
+    assert result is not None
+    return result
+
+
+def _add_clips(
+    store: ClipStore,
+    entry_id: str,
+    texts: list[str],
+    monkeypatch,
+) -> list:
+    """Add clips with increasing timestamps and return them oldest first."""
+    now = [1000.0]
+    monkeypatch.setattr(clips_module.time, "monotonic", lambda: now[0])
+    added = []
+    for text in texts:
+        added.append(
+            store.add(
+                entry_id=entry_id,
+                text=text,
+                pcm=b"\x01\x02",
+                rate=16000,
+                width=2,
+                channels=1,
+                ttl_seconds=300,
+            )
+        )
+        now[0] += 1
+    return added
+
+
+async def test_get_clips_search_one_word(hass: HomeAssistant, monkeypatch) -> None:
+    """Search matches clips containing the word."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    older, dinner, newer = _add_clips(
+        store,
+        entry.entry_id,
+        ["hello world", "dinner is ready", "tell everyone dinner is ready"],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"search": "dinner"})
+
+    assert [item["id"] for item in result["clips"]] == [newer.id, dinner.id]
+    assert older.id not in [item["id"] for item in result["clips"]]
+
+
+async def test_get_clips_search_several_words_any_order(hass: HomeAssistant, monkeypatch) -> None:
+    """All search words must appear, in any order."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    _older, match, partial_match = _add_clips(
+        store,
+        entry.entry_id,
+        [
+            "tell everyone dinner is served",
+            "dinner is ready now",
+            "dinner is served",
+        ],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"search": "ready dinner"})
+
+    assert [item["id"] for item in result["clips"]] == [match.id]
+    assert partial_match.id not in [item["id"] for item in result["clips"]]
+
+
+async def test_get_clips_search_case_insensitive(hass: HomeAssistant, monkeypatch) -> None:
+    """Search ignores case."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    _older, match = _add_clips(
+        store,
+        entry.entry_id,
+        ["hello world", "Tell Everyone DINNER is Ready"],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"search": "dinner READY"})
+
+    assert [item["id"] for item in result["clips"]] == [match.id]
+
+
+async def test_get_clips_search_no_match_returns_empty_list(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """A search that matches nothing returns an empty list."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    _add_clips(store, entry.entry_id, ["hello world", "dinner is ready"], monkeypatch)
+
+    result = await _call_get_clips(hass, {"search": "lunch"})
+
+    assert result == {"clips": []}
+
+
+async def test_get_clips_announcements_only(hass: HomeAssistant, monkeypatch) -> None:
+    """announcements_only keeps only announcement clips, newest first."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    _voice, older_announce, _voice2, newer_announce = _add_clips(
+        store,
+        entry.entry_id,
+        [
+            "hello world",
+            "tell everyone dinner is ready",
+            "what time is it",
+            "announce lunch is ready",
+        ],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"announcements_only": True})
+
+    assert [item["id"] for item in result["clips"]] == [newer_announce.id, older_announce.id]
+    assert all(item["is_announce"] is True for item in result["clips"])
+
+
+async def test_get_clips_limit_returns_newest_clips(hass: HomeAssistant, monkeypatch) -> None:
+    """limit returns at most that many clips after filtering."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    oldest, middle, newest = _add_clips(
+        store,
+        entry.entry_id,
+        ["dinner one", "dinner two", "dinner three"],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"search": "dinner", "limit": 2})
+
+    assert [item["id"] for item in result["clips"]] == [newest.id, middle.id]
+    assert oldest.id not in [item["id"] for item in result["clips"]]
+
+
+async def test_get_clips_combined_filters(hass: HomeAssistant, monkeypatch) -> None:
+    """Search, announcements_only and limit combine after filtering."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    older_announce, _voice, _other_announce, newer_announce = _add_clips(
+        store,
+        entry.entry_id,
+        [
+            "tell everyone dinner is ready",
+            "dinner is ready",
+            "tell everyone lunch is ready",
+            "tell everyone dinner ready now",
+        ],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(
+        hass,
+        {"search": "dinner ready", "announcements_only": True},
+    )
+    assert [item["id"] for item in result["clips"]] == [
+        newer_announce.id,
+        older_announce.id,
+    ]
+
+    limited = await _call_get_clips(
+        hass,
+        {"search": "dinner ready", "announcements_only": True, "limit": 1},
+    )
+    assert [item["id"] for item in limited["clips"]] == [newer_announce.id]
+
+
+async def test_get_clips_search_preserves_newest_first_order(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Filtered results stay newest first."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    oldest, middle, newest = _add_clips(
+        store,
+        entry.entry_id,
+        ["dinner oldest", "dinner middle", "dinner newest"],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"search": "dinner"})
+
+    assert [item["id"] for item in result["clips"]] == [newest.id, middle.id, oldest.id]
+
+
+@pytest.mark.parametrize("limit", [0, 101])
+async def test_get_clips_rejects_invalid_limit(hass: HomeAssistant, limit: int) -> None:
+    """The schema rejects a limit outside 1-100."""
+    await _setup_entry(hass)
+
+    with pytest.raises(probatio.Invalid):
+        await _call_get_clips(hass, {"limit": limit})
+
+
+async def test_get_clips_without_fields_returns_all_clips(hass: HomeAssistant, monkeypatch) -> None:
+    """With no fields, all clips are returned as before, newest first."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    oldest, middle, newest = _add_clips(
+        store,
+        entry.entry_id,
+        ["hello world", "tell everyone dinner is ready", "what time is it"],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {})
+
+    assert [item["id"] for item in result["clips"]] == [newest.id, middle.id, oldest.id]
+
+
+async def test_get_clips_blank_search_returns_all_clips(hass: HomeAssistant, monkeypatch) -> None:
+    """An empty or whitespace-only search does not filter."""
+    entry = await _setup_entry(hass)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    oldest, newest = _add_clips(
+        store,
+        entry.entry_id,
+        ["hello world", "dinner is ready"],
+        monkeypatch,
+    )
+
+    result = await _call_get_clips(hass, {"search": "   "})
+
+    assert [item["id"] for item in result["clips"]] == [newest.id, oldest.id]

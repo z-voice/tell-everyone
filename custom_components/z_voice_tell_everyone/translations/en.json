@@ -53,7 +53,21 @@
   "services": {
     "get_clips": {
       "name": "Get clips",
-      "description": "Return the clips currently held in memory, newest first."
+      "description": "Return the clips currently held in memory, newest first.",
+      "fields": {
+        "search": {
+          "name": "Search",
+          "description": "Words that must all appear in the text, in any order, ignoring case."
+        },
+        "announcements_only": {
+          "name": "Announcements only",
+          "description": "Only return announcements."
+        },
+        "limit": {
+          "name": "Limit",
+          "description": "Return at most this many clips, newest first."
+        }
+      }
     }
   }
 }

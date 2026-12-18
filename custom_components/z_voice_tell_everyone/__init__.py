@@ -22,7 +22,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
-from .clips import ClipStore
+from .clips import ClipStore, normalize_text
 from .const import DOMAIN
 from .http import ClipView, clip_url
 from .triggers import async_register_triggers
@@ -48,7 +48,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             DOMAIN,
             SERVICE_GET_CLIPS,
             _async_handle_get_clips,
-            schema=probatio.Schema({}),
+            schema=probatio.Schema(
+                {
+                    probatio.Optional("search"): cv.string,
+                    probatio.Optional("announcements_only", default=False): cv.boolean,
+                    probatio.Optional("limit"): probatio.All(
+                        probatio.Coerce(int), probatio.Range(min=1, max=100)
+                    ),
+                }
+            ),
             supports_response=SupportsResponse.ONLY,
         )
     return True
@@ -59,9 +67,22 @@ async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
     hass = call.hass
     store = hass.data.get(DOMAIN)
     now = time.monotonic()
+    search_words = [
+        word
+        for word in (normalize_text(part) for part in str(call.data.get("search", "")).split())
+        if word
+    ]
+    announcements_only = bool(call.data.get("announcements_only", False))
+    limit = call.data.get("limit")
     clips: list[dict[str, Any]] = []
     if isinstance(store, ClipStore):
         for clip in store.active():
+            if announcements_only and not clip.is_announce:
+                continue
+            if search_words:
+                text = normalize_text(clip.text)
+                if not all(word in text for word in search_words):
+                    continue
             clips.append(
                 {
                     "id": clip.id,
@@ -75,6 +96,8 @@ async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
                     "raw_url": clip_url(hass, clip, raw=True),
                 }
             )
+            if limit is not None and len(clips) >= limit:
+                break
     return {"clips": clips}
 
 

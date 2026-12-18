@@ -1,4 +1,25 @@
 get_clips:
   name: Get clips
   description: Return the clips currently held in memory, newest first.
-  fields: {}
+  fields:
+    search:
+      name: Search
+      description: Words that must all appear in the text, in any order, ignoring case.
+      example: dinner
+      selector:
+        text: {}
+    announcements_only:
+      name: Announcements only
+      description: Only return announcements.
+      example: true
+      selector:
+        boolean: {}
+    limit:
+      name: Limit
+      description: Return at most this many clips, newest first.
+      example: 10
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box

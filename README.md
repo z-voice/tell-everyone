@@ -69,6 +69,7 @@ Open the integration entry and choose **Configure**.
 
 | Option | Default | What it does |
 | --- | --- | --- |
+| Cache all voice | Off | Keep every voice command in memory for automations, not just announcements |
 | Keep clips for (seconds) | 300 | How long recordings stay in memory |
 | Minimum / maximum trim (ms) | 450 / 2500 | Where to look for the pause after the wake phrase |
 | Fallback trim (ms) | 1000 | How much to cut when no clear pause is found |
@@ -78,8 +79,20 @@ Open the integration entry and choose **Configure**.
 
 ## For automations
 
-Every utterance is kept for the clip lifetime, so automations can find and replay what was said.
-The **Z-Voice Tell Everyone: Get clips** action (`z_voice_tell_everyone.get_clips`) returns:
+Announcements are kept for the clip lifetime, and so is every other voice command when **Cache all
+voice** is on, so automations can find and replay what was said. The **Z-Voice Tell Everyone: Get
+clips** action (`z_voice_tell_everyone.get_clips`) returns them newest first. It is admin-only:
+automations can use it, but scripts started by non-admin users cannot.
+
+Optional fields:
+
+| Field | What it does |
+| --- | --- |
+| `search` | Words that must all appear in the text, in any order, ignoring case |
+| `announcements_only` | Only return announcements |
+| `limit` | Return at most this many clips (1–100) |
+
+It returns:
 
 ```yaml
 clips:
@@ -93,27 +106,35 @@ clips:
     fx_url: "http://192.168.1.52:8123/api/z_voice_tell_everyone/clip/Xb3…_fx.wav"
 ```
 
-Example: play the latest clip that mentions "garage" on a speaker.
+Example: play the latest clip that mentions "garage door" on a speaker.
 
 ```yaml
 sequence:
   - action: z_voice_tell_everyone.get_clips
+    data:
+      search: garage door
+      limit: 1
     response_variable: result
-  - variables:
-      match: "{{ result.clips | selectattr('text', 'search', 'garage', ignorecase=True) | list | first }}"
-  - condition: "{{ match is defined and match }}"
+  - condition: "{{ result.clips | count > 0 }}"
   - action: media_player.play_media
     target:
       entity_id: media_player.kitchen
     data:
-      media_content_id: "{{ match.url }}"
+      media_content_id: "{{ result.clips[0].url }}"
       media_content_type: music
 ```
 
 ## Privacy
 
-Clip URLs are long random links that expire with the clip; anyone on your network who has a link
-can play that clip until it expires. Recordings never leave memory and are gone after a restart.
+- Recordings live only in memory, never on disk, and are gone after the clip lifetime or a restart.
+- By default only announcements are kept; other voice commands are dropped as soon as they are
+  transcribed (see **Cache all voice**).
+- Clip URLs are long random links that expire with the clip. They answer only at Home Assistant's
+  internal URL (**Settings > System > Network**) and only to devices on your local network; a
+  request through your external or cloud address gets "not found".
+- Satellites fetch clips over plain HTTP on your network, so anyone on your network who has a link
+  can play that clip until it expires.
+- Listing clips (**Get clips**) is admin-only.
 
 ## Limits
 
