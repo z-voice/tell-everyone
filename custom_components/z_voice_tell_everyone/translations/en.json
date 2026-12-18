@@ -1,0 +1,51 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "This speech-to-text entity is already wrapped."
+    },
+    "error": {
+      "own_entity": "Entities from Z-Voice Tell Everyone cannot be wrapped."
+    },
+    "step": {
+      "user": {
+        "data": {
+          "stt_entity_id": "Speech-to-text entity"
+        },
+        "data_description": {
+          "stt_entity_id": "The existing speech-to-text entity to wrap and record."
+        },
+        "description": "Choose the speech-to-text entity that Z-Voice Tell Everyone should wrap.",
+        "title": "Set up Z-Voice Tell Everyone"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "dinner_bell_media_id": "Dinner bell media ID",
+          "fallback_trim_ms": "Fallback trim (ms)",
+          "max_trim_ms": "Maximum trim (ms)",
+          "min_trim_ms": "Minimum trim (ms)",
+          "silence_rms_threshold": "Silence RMS threshold",
+          "triangle_base_freq": "Triangle base frequency (Hz)",
+          "triangle_duration_ms": "Triangle duration (ms)",
+          "triangle_volume": "Triangle volume (%)",
+          "ttl_seconds": "Clip retention (s)"
+        },
+        "data_description": {
+          "dinner_bell_media_id": "Optional media ID to play before food announcements.",
+          "fallback_trim_ms": "Audio kept when no silence gap is found.",
+          "max_trim_ms": "Upper limit for announcement trimming.",
+          "min_trim_ms": "Audio always kept at the start of an announcement.",
+          "silence_rms_threshold": "RMS level below which audio counts as silence.",
+          "triangle_base_freq": "Base frequency of the dinner triangle chime.",
+          "triangle_duration_ms": "Duration of the dinner triangle chime.",
+          "triangle_volume": "Volume of the dinner triangle chime (0-100).",
+          "ttl_seconds": "How long utterances stay in memory before expiring."
+        },
+        "title": "Z-Voice Tell Everyone options"
+      }
+    }
+  }
+}
