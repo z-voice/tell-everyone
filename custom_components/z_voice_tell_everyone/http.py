@@ -5,12 +5,15 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
+from ipaddress import ip_address
 from typing import Any
 
+import yarl
 from aiohttp import web
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.helpers.network import NoURLAvailableError, get_url
+from homeassistant.util.network import is_local
 
 from . import audio
 from .clips import Clip, ClipStore
@@ -94,6 +97,65 @@ def render_clip_wav(
     return audio.render_wav(voice_pcm, clip.rate, clip.width, clip.channels, chime)
 
 
+def _default_port(scheme: str) -> int:
+    """Return the default port for a URL scheme."""
+    return 443 if scheme == "https" else 80
+
+
+def _host_port_for_request(request: web.Request) -> tuple[str, int] | None:
+    """Return the lowercased host and resolved port from the request Host header."""
+    host = request.host
+    if not host:
+        return None
+    try:
+        parsed = yarl.URL(f"{request.scheme}://{host}")
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.host is None
+        or parsed.raw_user is not None
+        or parsed.raw_password is not None
+        or parsed.raw_path not in ("", "/")
+        or parsed.query_string
+        or parsed.fragment
+    ):
+        return None
+    port = parsed.port
+    if port is None:
+        port = _default_port(parsed.scheme)
+    return parsed.host.lower(), port
+
+
+def _host_matches_base_url(request: web.Request, base_url: str) -> bool:
+    """Return whether the request Host header matches the clip base URL's authority."""
+    try:
+        base = yarl.URL(base_url)
+    except (TypeError, ValueError):
+        return False
+    if not base.is_absolute() or base.host is None:
+        return False
+    base_port = base.port
+    if base_port is None:
+        base_port = _default_port(base.scheme)
+    request_host_port = _host_port_for_request(request)
+    if request_host_port is None:
+        return False
+    request_host, request_port = request_host_port
+    return request_host == base.host.lower() and request_port == base_port
+
+
+def _is_local_request(request: web.Request) -> bool:
+    """Return whether the request comes from a local IP address."""
+    remote = request.remote
+    if remote is None:
+        return False
+    try:
+        address = ip_address(remote)
+    except (TypeError, ValueError):
+        return False
+    return is_local(address)
+
+
 class ClipView(HomeAssistantView):
     """Serve cached clips as WAV files without authentication."""
 
@@ -109,6 +171,14 @@ class ClipView(HomeAssistantView):
 
         clip_id, variant = match.groups()
         hass = request.app[KEY_HASS]
+        base_url = clip_base_url(hass)
+        if (
+            base_url is None
+            or not _host_matches_base_url(request, base_url)
+            or not _is_local_request(request)
+        ):
+            _LOGGER.debug("Denying clip request from host %r at %r", request.host, request.remote)
+            raise web.HTTPNotFound
         store = hass.data.get(DOMAIN)
         if not isinstance(store, ClipStore):
             raise web.HTTPNotFound

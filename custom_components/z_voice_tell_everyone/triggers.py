@@ -6,7 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from homeassistant.components.conversation.agent_manager import get_agent_manager
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 
 from .clips import Clip, ClipStore
@@ -22,6 +22,11 @@ if TYPE_CHECKING:
     from hassil.recognize import RecognizeResult
     from homeassistant.components.conversation.models import ConversationInput
 
+# AssistSatelliteEntityFeature.ANNOUNCE in homeassistant.components.assist_satellite.const.
+# Spelled out here so importing the integration does not load the satellite component's
+# optional ffmpeg dependencies.
+ANNOUNCE_FEATURE = 1
+
 ANNOUNCE_DELAY_S = 1.5
 DINNER_BELL_DELAY_S = 2.0
 
@@ -36,12 +41,24 @@ def _store(hass: HomeAssistant) -> ClipStore | None:
     return store if isinstance(store, ClipStore) else None
 
 
+def _supports_announce(state: State | None) -> bool:
+    """Return whether a satellite state supports announcements."""
+    if state is None:
+        return False
+    features = state.attributes.get("supported_features", 0)
+    try:
+        features = int(features or 0)
+    except (TypeError, ValueError):
+        return False
+    return bool(features & ANNOUNCE_FEATURE)
+
+
 def _all_satellites(hass: HomeAssistant) -> list[str]:
-    """Return every assist_satellite entity id."""
+    """Return every assist_satellite entity id that can announce."""
     return [
         state.entity_id
         for state in hass.states.async_all()
-        if state.entity_id.startswith("assist_satellite.")
+        if state.entity_id.startswith("assist_satellite.") and _supports_announce(state)
     ]
 
 
@@ -57,14 +74,16 @@ def _repeat_targets(
 ) -> list[str]:
     """Return the satellites that should repeat the announcement."""
     if satellite_id:
-        return [satellite_id]
+        target = satellite_id
+        return [target] if _supports_announce(hass.states.get(target)) else []
     if device_id:
         ent_reg = er.async_get(hass)
         for entry in er.async_entries_for_device(
             ent_reg, device_id, include_disabled_entities=True
         ):
             if entry.entity_id.startswith("assist_satellite."):
-                return [entry.entity_id]
+                target = entry.entity_id
+                return [target] if _supports_announce(hass.states.get(target)) else []
     return _all_satellites(hass)
 
 

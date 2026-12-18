@@ -19,6 +19,7 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .clips import ClipStore
@@ -42,7 +43,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         hass.http.register_view(ClipView())
         hass.data[_HTTP_VIEW_KEY] = True
     if not hass.services.has_service(DOMAIN, SERVICE_GET_CLIPS):
-        hass.services.async_register(
+        async_register_admin_service(
+            hass,
             DOMAIN,
             SERVICE_GET_CLIPS,
             _async_handle_get_clips,

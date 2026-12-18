@@ -6,6 +6,8 @@ import logging
 import threading
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.network import NoURLAvailableError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -21,6 +23,14 @@ from custom_components.z_voice_tell_everyone.const import (
 )
 
 PCM = bytes(range(1, 256))
+BASE_URL = "http://192.168.1.10:8123"
+
+
+async def _create_local_client(hass: HomeAssistant, hass_client_no_auth):
+    """Create a test client whose URL matches the configured internal URL."""
+    client = await hass_client_no_auth()
+    hass.config.internal_url = str(client.make_url("/")).rstrip("/")
+    return client
 
 
 def _normalized(pcm: bytes) -> bytes:
@@ -69,7 +79,7 @@ async def test_clean_clip_is_served_without_auth(hass: HomeAssistant, hass_clien
     """The clean WAV is 44 bytes of header plus PCM, with no auth needed."""
     entry = await _setup_entry(hass)
     clip = _add_clip(hass, entry)
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     response = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")
     body = await response.read()
@@ -87,7 +97,7 @@ async def test_trimmed_clip_and_raw_clip_use_expected_pcm(
     entry = await _setup_entry(hass)
     clip = _add_clip(hass, entry, trim_offset=32)
     assert clip.trim_offset == 32
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     clean = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")
     raw = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}_raw.wav")
@@ -112,7 +122,7 @@ async def test_fx_clip_includes_chime_before_voice(
     options = {CONF_TRIANGLE_DURATION_MS: 200}
     entry = await _setup_entry(hass, options)
     clip = _add_clip(hass, entry)
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     clean = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")
     fx = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav")
@@ -140,7 +150,7 @@ async def test_fx_clip_for_non_food_starts_with_announce_chime(
     """The _fx WAV for a non-food clip starts with the announcement chime."""
     entry = await _setup_entry(hass)
     clip = _add_clip(hass, entry, text="tell everyone the meeting starts now")
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     fx = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav")
     fx_body = await fx.read()
@@ -156,7 +166,7 @@ async def test_unknown_and_malformed_clip_ids_return_404(
 ) -> None:
     """Unknown or malformed clip filenames return 404."""
     await _setup_entry(hass)
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     unknown = await client.get("/api/z_voice_tell_everyone/clip/AAAAAAAAAAAAAAAAAAAAAA.wav")
     malformed = await client.get("/api/z_voice_tell_everyone/clip/not-a-clip.wav")
@@ -171,7 +181,7 @@ async def test_clip_view_renders_wav_in_executor(
     """ClipView renders the WAV off the event loop."""
     entry = await _setup_entry(hass)
     clip = _add_clip(hass, entry)
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     event_loop_thread = threading.get_ident()
     render_threads: list[int] = []
@@ -188,6 +198,77 @@ async def test_clip_view_renders_wav_in_executor(
     assert response.status == 200
     assert render_threads
     assert render_threads[0] != event_loop_thread
+
+
+async def test_clip_served_for_internal_host_from_local_ip(
+    hass: HomeAssistant, hass_client_no_auth
+) -> None:
+    """A clip is served when the Host matches the internal URL from a local IP."""
+    entry = await _setup_entry(hass)
+    hass.config.internal_url = BASE_URL
+    clip = _add_clip(hass, entry)
+    client = await hass_client_no_auth()
+
+    response = await client.get(
+        f"/api/z_voice_tell_everyone/clip/{clip.id}.wav",
+        headers={"Host": "192.168.1.10:8123"},
+    )
+
+    assert response.status == 200
+
+
+async def test_clip_returns_404_for_different_host_from_local_ip(
+    hass: HomeAssistant, hass_client_no_auth
+) -> None:
+    """A request with a different Host looks exactly like an unknown clip."""
+    entry = await _setup_entry(hass)
+    hass.config.internal_url = BASE_URL
+    clip = _add_clip(hass, entry)
+    client = await hass_client_no_auth()
+
+    wrong_host = await client.get(
+        f"/api/z_voice_tell_everyone/clip/{clip.id}.wav",
+        headers={"Host": "ha.example.org"},
+    )
+    unknown = await client.get(
+        "/api/z_voice_tell_everyone/clip/AAAAAAAAAAAAAAAAAAAAAA.wav",
+        headers={"Host": "192.168.1.10:8123"},
+    )
+
+    assert wrong_host.status == 404
+    assert unknown.status == 404
+    assert await wrong_host.read() == await unknown.read()
+
+
+async def test_clip_returns_404_for_right_host_from_public_ip(hass: HomeAssistant) -> None:
+    """A clip is not served to a public client IP even with the right Host."""
+    entry = await _setup_entry(hass)
+    hass.config.internal_url = BASE_URL
+    clip = _add_clip(hass, entry)
+    path = f"/api/z_voice_tell_everyone/clip/{clip.id}.wav"
+    request = make_mocked_request(
+        "GET",
+        path,
+        headers={"Host": "192.168.1.10:8123"},
+        app=hass.http.app,
+    ).clone(remote="8.8.8.8")
+
+    with pytest.raises(web.HTTPNotFound):
+        await http.ClipView().get(request, f"{clip.id}.wav")
+
+
+async def test_clip_returns_404_without_base_url(
+    hass: HomeAssistant, hass_client_no_auth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No clip is served when the internal base URL is unavailable."""
+    entry = await _setup_entry(hass)
+    clip = _add_clip(hass, entry)
+    client = await hass_client_no_auth()
+    monkeypatch.setattr(http, "clip_base_url", lambda _hass: None)
+
+    response = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")
+
+    assert response.status == 404
 
 
 async def test_clip_base_url_returns_none_and_warns_without_url(
@@ -217,7 +298,7 @@ async def test_expired_clip_returns_404(
     """An expired clip is no longer served."""
     entry = await _setup_entry(hass)
     clip = _add_clip(hass, entry, ttl=1)
-    client = await hass_client_no_auth()
+    client = await _create_local_client(hass, hass_client_no_auth)
 
     assert (await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")).status == 200
 

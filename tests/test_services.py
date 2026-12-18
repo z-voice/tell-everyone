@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from homeassistant.core import HomeAssistant
+import pytest
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.z_voice_tell_everyone import clips as clips_module
@@ -123,3 +125,36 @@ async def test_get_clips_empty_store_returns_empty_list(hass: HomeAssistant) -> 
     )
 
     assert result == {"clips": []}
+
+
+async def test_get_clips_works_for_admin_user(hass: HomeAssistant, hass_admin_user) -> None:
+    """An admin user can call get_clips."""
+    await _setup_entry(hass)
+
+    result = await hass.services.async_call(
+        DOMAIN,
+        "get_clips",
+        {},
+        blocking=True,
+        return_response=True,
+        context=Context(user_id=hass_admin_user.id),
+    )
+
+    assert result == {"clips": []}
+
+
+async def test_get_clips_raises_unauthorized_for_non_admin_user(
+    hass: HomeAssistant, hass_read_only_user
+) -> None:
+    """A non-admin user is not allowed to call get_clips."""
+    await _setup_entry(hass)
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "get_clips",
+            {},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )

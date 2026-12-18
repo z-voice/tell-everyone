@@ -24,6 +24,9 @@ from custom_components.z_voice_tell_everyone.const import (
 )
 
 BASE_URL = "http://192.168.1.10:8123"
+# AssistSatelliteEntityFeature.ANNOUNCE and START_CONVERSATION values.
+ANNOUNCE_FEATURE = 1
+START_CONVERSATION_FEATURE = 2
 
 
 @pytest.fixture
@@ -79,14 +82,20 @@ def _speech(result) -> str:
     return result.response.speech.get("plain", {}).get("speech", "")
 
 
+def _add_satellite(hass: HomeAssistant, entity_id: str, *, announce: bool = True) -> None:
+    """Add an assist satellite state, with the ANNOUNCE feature by default."""
+    features = ANNOUNCE_FEATURE if announce else 0
+    hass.states.async_set(entity_id, "idle", {"supported_features": features})
+
+
 async def test_announce_food_plays_fx_on_all_satellites(
     hass: HomeAssistant, sleeps: list[float]
 ) -> None:
     """A food announcement plays the chime clip on every satellite."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
-    hass.states.async_set("assist_satellite.living", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
     clip = _add_clip(hass, entry, "tell everyone dinner is ready")
 
     result = await triggers_converse(hass, "tell everyone dinner is ready")
@@ -109,7 +118,7 @@ async def test_announce_non_food_plays_fx_url(hass: HomeAssistant, sleeps: list[
     """A non-food announcement plays the announcement-chime clip URL."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     clip = _add_clip(hass, entry, "tell everyone the meeting starts now")
 
     result = await triggers_converse(hass, "tell everyone the meeting starts now")
@@ -122,13 +131,35 @@ async def test_announce_non_food_plays_fx_url(hass: HomeAssistant, sleeps: list[
     )
 
 
+async def test_announce_skips_satellites_without_announce_feature(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Announce skips a satellite lacking ANNOUNCE and still plays on the rest."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    hass.states.async_set(
+        "assist_satellite.living",
+        "idle",
+        {"supported_features": START_CONVERSATION_FEATURE},
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    result = await triggers_converse(hass, "tell everyone dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+
+
 async def test_announce_dinner_bell_plays_bell_then_clean_clip(
     hass: HomeAssistant, sleeps: list[float]
 ) -> None:
     """A configured dinner bell plays first, then the clean clip."""
     entry = await _setup_entry(hass, options={CONF_DINNER_BELL_MEDIA_ID: "media-source://bell.mp3"})
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     clip = _add_clip(hass, entry, "announce lunch is ready")
 
     result = await triggers_converse(hass, "announce lunch is ready")
@@ -150,7 +181,7 @@ async def test_announce_without_matching_clip_is_sorry(
     """An announcement with no stored recording gets the sorry reply."""
     await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
 
     result = await triggers_converse(hass, "tell everyone dinner is ready")
     await hass.async_block_till_done()
@@ -165,8 +196,8 @@ async def test_repeat_plays_latest_announcement_on_asking_satellite(
     """Repeat plays the newest announcement only on the asking satellite."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
-    hass.states.async_set("assist_satellite.living", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
     announce = _add_clip(hass, entry, "tell everyone dinner is ready")
     _add_clip(hass, entry, "turn on the kitchen light")
 
@@ -182,11 +213,28 @@ async def test_repeat_plays_latest_announcement_on_asking_satellite(
     assert [delay for delay in sleeps if delay] == [1.5]
 
 
+async def test_repeat_on_satellite_without_announce_feature_plays_nothing(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Repeat does not fall back to other satellites when the asker cannot announce."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen", announce=False)
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert calls == []
+
+
 async def test_repeat_non_food_plays_fx_url(hass: HomeAssistant, sleeps: list[float]) -> None:
     """Repeating a non-food announcement plays its announcement-chime URL."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     announce = _add_clip(hass, entry, "tell everyone the meeting starts now")
 
     result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
@@ -206,8 +254,7 @@ async def test_repeat_uses_device_registry_when_satellite_id_missing(
     """A device id maps to that device's assist_satellite entity."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
-    hass.states.async_set("assist_satellite.porch", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     _add_clip(hass, entry, "tell everyone dinner is ready")
 
     device = dr.async_get(hass).async_get_or_create(
@@ -221,6 +268,7 @@ async def test_repeat_uses_device_registry_when_satellite_id_missing(
         suggested_object_id="porch",
         device_id=device.id,
     )
+    _add_satellite(hass, porch.entity_id)
 
     result = await triggers_converse(hass, "what did they say", device_id=device.id)
     await hass.async_block_till_done()
@@ -251,7 +299,7 @@ async def test_normal_sentence_is_not_handled_by_our_triggers(
     """A normal sentence does not hit the announce or repeat callbacks."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     _add_clip(hass, entry, "tell everyone dinner is ready")
 
     result = await triggers_converse(hass, "turn on the kitchen light")
@@ -279,7 +327,7 @@ async def test_expanded_announce_phrases_play_clip(
     """The extra announce sentences trigger playback through conversation."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     clip = _add_clip(hass, entry, text)
 
     result = await triggers_converse(hass, text)
@@ -306,7 +354,7 @@ async def test_expanded_repeat_phrases_play_latest_announcement(
     """The extra repeat sentences repeat the latest announcement."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     announce = _add_clip(hass, entry, "tell everyone dinner is ready")
 
     result = await triggers_converse(hass, text, satellite_id="assist_satellite.kitchen")
@@ -334,7 +382,7 @@ async def test_announce_without_url_logs_warning_and_skips_playback(
 
     monkeypatch.setattr(http, "get_url", _no_url)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     _add_clip(hass, entry, "tell everyone dinner is ready")
 
     with caplog.at_level(logging.WARNING):
@@ -365,7 +413,7 @@ async def test_triggers_unregister_when_last_entry_unloads(
     await hass.async_block_till_done()
 
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_satellite(hass, "assist_satellite.kitchen")
     _add_clip(hass, entry1, "tell everyone dinner is ready")
 
     assert await hass.config_entries.async_unload(entry1.entry_id)
