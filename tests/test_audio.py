@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 
 from custom_components.z_voice_tell_everyone import audio
@@ -151,3 +152,91 @@ def test_announce_chime_peak_is_three_quarters_full_scale() -> None:
     """The announcement chime peaks at 0.75 of full scale."""
     pcm = audio.generate_announce_chime_pcm(16000, 2, 1)
     assert abs(_peak(pcm) - 0.75 * 32767) <= 1
+
+
+def _loudness_db(pcm: bytes, rate: int = 16000, channels: int = 1) -> float:
+    """Return the loudest-25% RMS loudness in dBFS for 16-bit PCM."""
+    samples = struct.unpack(f"<{len(pcm) // 2}h", pcm[: (len(pcm) // 2) * 2])
+    frame_samples = int(rate * 0.02) * channels
+    frame_rms = []
+    for start in range(0, len(samples), frame_samples):
+        frame = samples[start : start + frame_samples]
+        frame_rms.append(math.sqrt(sum(s * s for s in frame) / len(frame)) / 32768.0)
+    loudest = sorted(frame_rms, reverse=True)[: max(1, len(frame_rms) // 4)]
+    loudness = math.sqrt(sum(value * value for value in loudest) / len(loudest))
+    return 20.0 * math.log10(loudness)
+
+
+def test_normalize_voice_boosts_quiet_speech_like_input() -> None:
+    """Quiet speech with silent gaps is brought to about -13 dBFS."""
+    speech = make_sine_pcm(16000, 200, 440.0, 0.05 * 32767)
+    gap = bytes(200 * 32)
+    pcm = speech + gap + speech + gap + speech + gap + speech + gap
+    out = audio.normalize_voice_pcm(pcm, 16000, 2, 1)
+
+    assert len(out) == len(pcm)
+    assert out != pcm
+    assert abs(_loudness_db(out) - (-13.0)) < 0.1
+    assert _peak(out) > _peak(pcm)
+
+
+def test_normalize_voice_turns_down_loud_input() -> None:
+    """Loud input is reduced toward the loudness target."""
+    pcm = make_sine_pcm(16000, 400, 440.0, 0.9 * 32767)
+    out = audio.normalize_voice_pcm(pcm, 16000, 2, 1)
+
+    assert len(out) == len(pcm)
+    assert abs(_loudness_db(out) - (-13.0)) < 0.1
+    assert _peak(out) < _peak(pcm)
+
+
+def test_normalize_voice_respects_peak_ceiling() -> None:
+    """A peaky signal is limited to 0.89 full scale despite the loudness target."""
+    samples = [0] * 320
+    samples[0] = 32767
+    pcm = struct.pack("<320h", *samples)
+    out = audio.normalize_voice_pcm(pcm, 16000, 2, 1)
+
+    assert len(out) == len(pcm)
+    assert _peak(out) <= audio.VOICE_PEAK_CEILING * 32768
+    assert abs(_peak(out) - audio.VOICE_PEAK_CEILING * 32767) <= 1
+
+
+def test_normalize_voice_caps_gain_for_near_silent_input() -> None:
+    """Near-silent input is boosted by no more than the 16x maximum gain."""
+    pcm = struct.pack("<320h", *([1] * 320))
+    out = audio.normalize_voice_pcm(pcm, 16000, 2, 1)
+
+    samples = struct.unpack("<320h", out)
+    assert max(samples) == 16
+    assert min(samples) == 16
+
+
+def test_normalize_voice_leaves_zero_and_unsupported_width_unchanged() -> None:
+    """All-zero PCM, empty input and non-16-bit widths are returned unchanged."""
+    zero = bytes(640)
+    assert audio.normalize_voice_pcm(zero, 16000, 2, 1) == zero
+    assert audio.normalize_voice_pcm(b"", 16000, 2, 1) == b""
+    pcm = bytes(range(1, 101))
+    assert audio.normalize_voice_pcm(pcm, 16000, 1, 1) == pcm
+    assert audio.normalize_voice_pcm(pcm, 16000, 3, 1) == pcm
+
+
+def test_normalize_voice_handles_stereo_and_preserves_length() -> None:
+    """Stereo input is normalized per interleaved frame without changing its length."""
+    mono = struct.unpack("<1600h", make_sine_pcm(16000, 100, 440.0, 0.05 * 32767))
+    stereo = struct.pack("<3200h", *(value for sample in mono for value in (sample, sample)))
+    out = audio.normalize_voice_pcm(stereo, 16000, 2, 2)
+
+    assert len(out) == len(stereo)
+    assert abs(_loudness_db(out, 16000, 2) - (-13.0)) < 0.1
+    decoded = struct.unpack("<3200h", out)
+    assert decoded[0::2] == decoded[1::2]
+    assert _peak(out) > _peak(stereo)
+
+    partial = struct.pack("<700h", *([100] * 700))
+    out_partial = audio.normalize_voice_pcm(partial, 16000, 2, 1)
+    assert len(out_partial) == len(partial)
+
+    odd = bytes(range(1, 101))
+    assert len(audio.normalize_voice_pcm(odd, 16000, 2, 1)) == len(odd)

@@ -23,6 +23,11 @@ from custom_components.z_voice_tell_everyone.const import (
 PCM = bytes(range(1, 256))
 
 
+def _normalized(pcm: bytes) -> bytes:
+    """Return the normalized voice PCM for the test clip format."""
+    return audio.normalize_voice_pcm(pcm, 16000, 2, 1)
+
+
 async def _setup_entry(hass: HomeAssistant, options: dict | None = None) -> MockConfigEntry:
     """Set up the integration from one config entry."""
     entry = MockConfigEntry(
@@ -72,7 +77,7 @@ async def test_clean_clip_is_served_without_auth(hass: HomeAssistant, hass_clien
     assert response.status == 200
     assert response.headers["Content-Type"].startswith("audio/wav")
     assert len(body) == 44 + len(PCM)
-    assert body[44:] == PCM
+    assert body[44:] == _normalized(PCM)
 
 
 async def test_trimmed_clip_and_raw_clip_use_expected_pcm(
@@ -94,10 +99,10 @@ async def test_trimmed_clip_and_raw_clip_use_expected_pcm(
     assert clean.status == 200
     assert raw.status == 200
     assert fx.status == 200
-    assert clean_body[44:] == PCM[32:]
+    assert clean_body[44:] == _normalized(PCM[32:])
     assert raw_body[44:] == PCM
     assert len(raw_body) == 44 + len(PCM)
-    assert fx_body.endswith(PCM[32:])
+    assert fx_body.endswith(_normalized(PCM[32:]))
 
 
 async def test_fx_clip_includes_chime_before_voice(
@@ -126,7 +131,7 @@ async def test_fx_clip_includes_chime_before_voice(
     assert len(fx_body) == len(clean_body) + len(chime)
     assert len(fx_body) > len(clean_body)
     assert fx_body[44 : 44 + len(chime)] == chime
-    assert fx_body[44 + len(chime) :] == PCM
+    assert fx_body[44 + len(chime) :] == _normalized(PCM)
 
 
 async def test_fx_clip_for_non_food_starts_with_announce_chime(
@@ -143,7 +148,7 @@ async def test_fx_clip_for_non_food_starts_with_announce_chime(
 
     assert fx.status == 200
     assert fx_body[44 : 44 + len(chime)] == chime
-    assert fx_body[44 + len(chime) :] == PCM
+    assert fx_body[44 + len(chime) :] == _normalized(PCM)
 
 
 async def test_unknown_and_malformed_clip_ids_return_404(

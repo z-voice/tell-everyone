@@ -31,6 +31,11 @@ def _option(options: Mapping[str, Any] | Any | None, key: str, default: Any) -> 
     return getattr(options, key, default)
 
 
+VOICE_TARGET_LOUDNESS = 10 ** (-13 / 20)
+VOICE_PEAK_CEILING = 0.89
+VOICE_MAX_GAIN = 16.0
+
+
 def frame_rms(frame_bytes: bytes) -> float:
     """Return the RMS amplitude of 16-bit little-endian PCM bytes."""
     if len(frame_bytes) < 2:
@@ -41,6 +46,60 @@ def frame_rms(frame_bytes: bytes) -> float:
         value = float(sample)
         sum_sq += value * value
     return math.sqrt(sum_sq / count)
+
+
+def normalize_voice_pcm(pcm: bytes, rate: int, width: int, channels: int) -> bytes:
+    """Normalize 16-bit PCM voice loudness without allowing clipping."""
+    if width != 2 or not pcm:
+        return pcm
+
+    rate = int(rate)
+    channels = int(channels)
+    if rate <= 0 or channels <= 0:
+        return pcm
+
+    usable_len = len(pcm) - (len(pcm) % 2)
+    trailing = pcm[usable_len:]
+    sample_count = usable_len // 2
+    if sample_count == 0:
+        return pcm
+    samples = struct.unpack(f"<{sample_count}h", pcm[:usable_len])
+
+    frame_samples = int(rate * 0.02) * channels
+    if frame_samples <= 0:
+        return pcm
+
+    frame_rms_values: list[float] = []
+    for start in range(0, sample_count, frame_samples):
+        frame = samples[start : start + frame_samples]
+        if not frame:
+            continue
+        sum_sq = 0.0
+        for sample in frame:
+            value = float(sample)
+            sum_sq += value * value
+        frame_rms_values.append(math.sqrt(sum_sq / len(frame)) / 32768.0)
+
+    loudness_count = max(1, len(frame_rms_values) // 4)
+    loudest = sorted(frame_rms_values, reverse=True)[:loudness_count]
+    loudness = math.sqrt(sum(value * value for value in loudest) / len(loudest))
+    if loudness == 0.0:
+        return pcm
+
+    peak_abs = max(abs(sample) for sample in samples)
+    gain = min(
+        VOICE_TARGET_LOUDNESS / loudness,
+        VOICE_PEAK_CEILING * 32767.0 / peak_abs,
+        VOICE_MAX_GAIN,
+    )
+
+    out = bytearray()
+    for sample in samples:
+        value = int(round(sample * gain))
+        value = max(-32768, min(32767, value))
+        out.extend(struct.pack("<h", value))
+    out.extend(trailing)
+    return bytes(out)
 
 
 def detect_smart_offset(

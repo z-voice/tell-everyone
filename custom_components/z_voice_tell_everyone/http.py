@@ -85,7 +85,12 @@ def render_clip_wav(
             )
         else:
             chime = audio.generate_announce_chime_pcm(clip.rate, clip.width, clip.channels)
-    voice_pcm = clip.pcm if raw else clip.pcm[clip.trim_offset :]
+    if raw:
+        voice_pcm = clip.pcm
+    else:
+        voice_pcm = audio.normalize_voice_pcm(
+            clip.pcm[clip.trim_offset :], clip.rate, clip.width, clip.channels
+        )
     return audio.render_wav(voice_pcm, clip.rate, clip.width, clip.channels, chime)
 
 

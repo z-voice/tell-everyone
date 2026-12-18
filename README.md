@@ -6,8 +6,7 @@ satellite.
 Say *"Tell everyone dinner is ready"* to any satellite, and every satellite in the house plays
 **your recording**, not a synthetic voice, after a short two-note chime. Mention food and a
 dinner triangle rings instead.
-Missed it? Say *"Repeat"* and the last announcement plays again on the satellite you are talking
-to.
+Missed it? Say *"Repeat"* and the last announcement plays again, only on the satellite you asked.
 
 - Works with any Assist satellite (Voice PE, ESP32 satellites, Echo devices running
   echo-dot-assist, phones, ...).
@@ -50,7 +49,7 @@ AI agent that has "Prefer handling commands locally" turned on.
 
 The wake phrase is trimmed off the front of the recording, so people hear only your message.
 
-**Repeat the last announcement on the satellite you are talking to**
+**Repeat the last announcement, only on the satellite you asked**
 
 - *repeat*, *repeat that*, *say that again*, *can you repeat that*
 - *what did they say*, *what was that (again)*
