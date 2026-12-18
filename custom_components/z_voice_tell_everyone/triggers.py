@@ -10,15 +10,17 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
 from .clips import Clip, ClipStore
-from .const import CONF_DINNER_BELL_MEDIA_ID, DOMAIN
+from .const import (
+    ANNOUNCE_SENTENCES,
+    CONF_DINNER_BELL_MEDIA_ID,
+    DOMAIN,
+    REPEAT_SENTENCES,
+)
 from .http import clip_options, clip_url
 
 if TYPE_CHECKING:
     from hassil.recognize import RecognizeResult
     from homeassistant.components.conversation.models import ConversationInput
-
-ANNOUNCE_SENTENCES = ["tell everyone {message}", "announce [that] {message}"]
-REPEAT_SENTENCES = ["repeat [that]", "what did they say", "say that again"]
 
 ANNOUNCE_DELAY_S = 1.5
 DINNER_BELL_DELAY_S = 2.0
@@ -80,11 +82,15 @@ async def _play_on_targets(hass: HomeAssistant, clip: Clip, targets: list[str]) 
     """Play a clip with the dinner chime or bell rules on the given targets."""
     bell_media_id = _dinner_bell_media_id(hass, clip)
     if clip.has_food and bell_media_id:
+        url = clip_url(hass, clip, fx=False)
+        if url is None:
+            return
         await _announce(hass, targets, bell_media_id)
         await asyncio.sleep(DINNER_BELL_DELAY_S)
-        url = clip_url(hass, clip, fx=False)
     else:
         url = clip_url(hass, clip, fx=clip.has_food)
+        if url is None:
+            return
     await _announce(hass, targets, url)
 
 

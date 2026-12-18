@@ -20,7 +20,7 @@ CONF_DINNER_BELL_MEDIA_ID = "dinner_bell_media_id"
 
 DEFAULT_TTL_SECONDS = 300
 DEFAULT_MIN_TRIM_MS = 450
-DEFAULT_MAX_TRIM_MS = 1800
+DEFAULT_MAX_TRIM_MS = 2500
 DEFAULT_FALLBACK_TRIM_MS = 1000
 DEFAULT_SILENCE_RMS_THRESHOLD = 450
 DEFAULT_TRIANGLE_BASE_FREQ = 2150.0
@@ -40,9 +40,88 @@ DEFAULT_OPTIONS: dict[str, int | float | str] = {
     CONF_DINNER_BELL_MEDIA_ID: DEFAULT_DINNER_BELL_MEDIA_ID,
 }
 
-# Sentence patterns ported verbatim from the Rust add-on (main.rs).
-ANNOUNCE_RE = re.compile(r"(?i)^\s*(tell everyone|announce)\b[,:\s]*")
-REPEAT_RE = re.compile(r"(?i)^\s*(repeat|repeat that|what did they say|say that again)[.!?]*\s*$")
+# Single source of truth for announce phrases. Each entry is
+# (stem, optional_that_in_hassil_template). The regex below matches both the
+# bare and "that" forms of every stem, so the regex and templates stay in sync.
+ANNOUNCE_PREFIX_STEMS: tuple[tuple[str, bool], ...] = (
+    ("announce", False),
+    ("announce to everyone", True),
+    ("broadcast", False),
+    ("broadcast to everyone", True),
+    ("tell everyone", True),
+    ("tell everybody", True),
+    ("make an announcement", True),
+)
+
+ANNOUNCE_PREFIXES: tuple[str, ...] = tuple(
+    f"{stem}{suffix}" for stem, _optional_that in ANNOUNCE_PREFIX_STEMS for suffix in ("", " that")
+)
+
+
+def _announce_sentences() -> list[str]:
+    """Build the hassil announce templates from the shared prefix stems."""
+    sentences: list[str] = []
+    for stem, optional_that in ANNOUNCE_PREFIX_STEMS:
+        if optional_that:
+            sentences.append(f"{stem} [that] {{message}}")
+        else:
+            sentences.append(f"{stem} {{message}}")
+            sentences.append(f"{stem} that {{message}}")
+    return sentences
+
+
+ANNOUNCE_SENTENCES = _announce_sentences()
+
+REPEAT_SENTENCES = [
+    "repeat",
+    "repeat that",
+    "say that again",
+    "can you repeat that",
+    "what did they say",
+    "what was that [again]",
+    "repeat the announcement",
+    "repeat the last announcement",
+    "what was the announcement",
+    "play the announcement again",
+]
+
+
+def expand_sentence_template(template: str) -> list[str]:
+    """Expand hassil [optional] words in a sentence template into phrases."""
+    phrases = [""]
+    for token in template.split():
+        if token.startswith("[") and token.endswith("]"):
+            word = token[1:-1]
+            phrases = [
+                candidate
+                for phrase in phrases
+                for candidate in (phrase, f"{phrase} {word}".strip())
+            ]
+        else:
+            phrases = [f"{phrase} {token}".strip() for phrase in phrases]
+    return phrases
+
+
+def _phrase_pattern(phrase: str) -> str:
+    """Return a case-insensitive phrase pattern with flexible whitespace."""
+    return r"\s+".join(re.escape(word) for word in phrase.split())
+
+
+_ANNOUNCE_PREFIX_PATTERN = "|".join(
+    re.escape(prefix) for prefix in sorted(ANNOUNCE_PREFIXES, key=len, reverse=True)
+)
+# A prefix must be followed by end of input or a separator (whitespace or
+# punctuation); word characters and apostrophes are not boundaries, so
+# "announcements" and possessive "everybody's" do not count as prefixes.
+ANNOUNCE_RE = re.compile(rf"(?i)^\s*,?\s*(?:{_ANNOUNCE_PREFIX_PATTERN})(?:[\s,;:.!?]+|$)")
+
+_REPEAT_PATTERN = "|".join(
+    _phrase_pattern(phrase)
+    for template in REPEAT_SENTENCES
+    for phrase in expand_sentence_template(template)
+)
+REPEAT_RE = re.compile(rf"(?i)^\s*(?:{_REPEAT_PATTERN})[.!?]*\s*$")
+
 FOOD_RE = re.compile(
     r"(?i)\b(dinner|lunch|breakfast|supper|brunch|food|eat|eating|pizza|tacos|burgers|pancakes|meal)\b"
 )

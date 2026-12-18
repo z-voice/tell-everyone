@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import threading
+
+import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.network import NoURLAvailableError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.z_voice_tell_everyone import audio
+from custom_components.z_voice_tell_everyone import audio, http
 from custom_components.z_voice_tell_everyone.clips import ClipStore
 from custom_components.z_voice_tell_everyone.const import (
     CONF_STT_ENTITY_ID,
@@ -103,6 +108,52 @@ async def test_unknown_and_malformed_clip_ids_return_404(
 
     assert unknown.status == 404
     assert malformed.status == 404
+
+
+async def test_clip_view_renders_wav_in_executor(
+    hass: HomeAssistant, hass_client_no_auth, monkeypatch
+) -> None:
+    """ClipView renders the WAV off the event loop."""
+    entry = await _setup_entry(hass)
+    clip = _add_clip(hass, entry)
+    client = await hass_client_no_auth()
+
+    event_loop_thread = threading.get_ident()
+    render_threads: list[int] = []
+    real_render = http.render_clip_wav
+
+    def _recording_render(*args, **kwargs):
+        render_threads.append(threading.get_ident())
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(http, "render_clip_wav", _recording_render)
+
+    response = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")
+
+    assert response.status == 200
+    assert render_threads
+    assert render_threads[0] != event_loop_thread
+
+
+async def test_clip_base_url_returns_none_and_warns_without_url(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a configured URL the base URL is None and a clear warning is logged."""
+
+    def _no_url(*_args, **_kwargs):
+        raise NoURLAvailableError
+
+    monkeypatch.setattr(http, "get_url", _no_url)
+
+    with caplog.at_level(logging.WARNING):
+        assert http.clip_base_url(hass) is None
+
+    assert (
+        "Set an internal URL under Settings > System > Network so satellites can fetch clips"
+        in caplog.text
+    )
 
 
 async def test_expired_clip_returns_404(

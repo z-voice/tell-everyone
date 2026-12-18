@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.network import NoURLAvailableError
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_mock_service,
 )
 
-from custom_components.z_voice_tell_everyone import triggers
+from custom_components.z_voice_tell_everyone import http, triggers
 from custom_components.z_voice_tell_everyone.clips import ClipStore
 from custom_components.z_voice_tell_everyone.const import (
     CONF_DINNER_BELL_MEDIA_ID,
@@ -241,6 +243,91 @@ async def test_normal_sentence_is_not_handled_by_our_triggers(
         "There's nothing to repeat.",
     }
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "broadcast that dinner is ready",
+        "tell everybody that we're leaving",
+        "make an announcement the car is here",
+    ],
+)
+async def test_expanded_announce_phrases_play_clip(
+    hass: HomeAssistant, sleeps: list[float], text: str
+) -> None:
+    """The extra announce sentences trigger playback through conversation."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    clip = _add_clip(hass, entry, text)
+
+    result = await triggers_converse(hass, text)
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    suffix = "_fx.wav" if "dinner" in text else ".wav"
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}{suffix}"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "can you repeat that",
+        "play the announcement again",
+    ],
+)
+async def test_expanded_repeat_phrases_play_latest_announcement(
+    hass: HomeAssistant, sleeps: list[float], text: str
+) -> None:
+    """The extra repeat sentences repeat the latest announcement."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    announce = _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    result = await triggers_converse(hass, text, satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{announce.id}_fx.wav"
+    )
+
+
+async def test_announce_without_url_logs_warning_and_skips_playback(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a usable URL, playback is skipped and a clear warning is logged."""
+    entry = await _setup_entry(hass)
+
+    def _no_url(*_args, **_kwargs):
+        raise NoURLAvailableError
+
+    monkeypatch.setattr(http, "get_url", _no_url)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    with caplog.at_level(logging.WARNING):
+        result = await triggers_converse(hass, "tell everyone dinner is ready")
+        await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert calls == []
+    assert (
+        "Set an internal URL under Settings > System > Network so satellites can fetch clips"
+        in caplog.text
+    )
 
 
 async def test_triggers_unregister_when_last_entry_unloads(
