@@ -105,8 +105,8 @@ async def test_announce_food_plays_fx_on_all_satellites(
     assert [delay for delay in sleeps if delay] == [1.5]
 
 
-async def test_announce_non_food_plays_clean_url(hass: HomeAssistant, sleeps: list[float]) -> None:
-    """A non-food announcement plays the clean clip URL."""
+async def test_announce_non_food_plays_fx_url(hass: HomeAssistant, sleeps: list[float]) -> None:
+    """A non-food announcement plays the announcement-chime clip URL."""
     entry = await _setup_entry(hass)
     calls = async_mock_service(hass, "assist_satellite", "announce")
     hass.states.async_set("assist_satellite.kitchen", "idle")
@@ -117,7 +117,9 @@ async def test_announce_non_food_plays_clean_url(hass: HomeAssistant, sleeps: li
 
     assert _speech(result) == "Telling everyone."
     assert len(calls) == 1
-    assert calls[0].data["media_id"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}.wav")
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
+    )
 
 
 async def test_announce_dinner_bell_plays_bell_then_clean_clip(
@@ -174,6 +176,24 @@ async def test_repeat_plays_latest_announcement_on_asking_satellite(
     assert _speech(result) == ""
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{announce.id}_fx.wav"
+    )
+    assert [delay for delay in sleeps if delay] == [1.5]
+
+
+async def test_repeat_non_food_plays_fx_url(hass: HomeAssistant, sleeps: list[float]) -> None:
+    """Repeating a non-food announcement plays its announcement-chime URL."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    announce = _add_clip(hass, entry, "tell everyone the meeting starts now")
+
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(calls) == 1
     assert calls[0].data["media_id"] == (
         f"{BASE_URL}/api/z_voice_tell_everyone/clip/{announce.id}_fx.wav"
     )
@@ -268,9 +288,8 @@ async def test_expanded_announce_phrases_play_clip(
     assert _speech(result) == "Telling everyone."
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
-    suffix = "_fx.wav" if "dinner" in text else ".wav"
     assert calls[0].data["media_id"] == (
-        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}{suffix}"
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
     )
 
 

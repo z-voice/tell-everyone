@@ -40,7 +40,7 @@ def clip_base_url(hass: HomeAssistant) -> str | None:
 
 
 def clip_url(hass: HomeAssistant, clip: Clip, *, fx: bool = False, raw: bool = False) -> str | None:
-    """Return the clean, dinner-chime or raw URL for a clip, or None without a base URL."""
+    """Return the clean, chime or raw URL for a clip, or None without a base URL."""
     base_url = clip_base_url(hass)
     if base_url is None:
         return None
@@ -65,21 +65,26 @@ def clip_options(hass: HomeAssistant, clip: Clip) -> Mapping[str, Any]:
 def render_clip_wav(
     clip: Clip, chime_options: Mapping[str, Any] | None, raw: bool = False
 ) -> bytes:
-    """Render a clip as a WAV file, preceded by the triangle chime when options are given.
+    """Render a clip as a WAV file, preceded by its chime when options are given.
 
-    Pure function so it can run in an executor thread; read options on the event loop.
+    Food clips get the dinner triangle (using chime_options); other clips get the
+    announcement chime. Pure function so it can run in an executor thread; read
+    options on the event loop.
     """
     chime = b""
     if chime_options is not None:
-        options = chime_options
-        chime = audio.generate_triangle_pcm(
-            clip.rate,
-            clip.width,
-            clip.channels,
-            options[CONF_TRIANGLE_BASE_FREQ],
-            options[CONF_TRIANGLE_DURATION_MS],
-            options[CONF_TRIANGLE_VOLUME],
-        )
+        if clip.has_food:
+            options = chime_options
+            chime = audio.generate_triangle_pcm(
+                clip.rate,
+                clip.width,
+                clip.channels,
+                options[CONF_TRIANGLE_BASE_FREQ],
+                options[CONF_TRIANGLE_DURATION_MS],
+                options[CONF_TRIANGLE_VOLUME],
+            )
+        else:
+            chime = audio.generate_announce_chime_pcm(clip.rate, clip.width, clip.channels)
     voice_pcm = clip.pcm if raw else clip.pcm[clip.trim_offset :]
     return audio.render_wav(voice_pcm, clip.rate, clip.width, clip.channels, chime)
 
@@ -92,7 +97,7 @@ class ClipView(HomeAssistantView):
     requires_auth = False
 
     async def get(self, request: web.Request, clip_file: str) -> web.StreamResponse:
-        """Return a clean or dinner-chime clip WAV."""
+        """Return a clean, chime or raw clip WAV."""
         match = _CLIP_FILE_RE.fullmatch(clip_file)
         if match is None:
             raise web.HTTPNotFound

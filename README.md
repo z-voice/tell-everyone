@@ -4,7 +4,8 @@
 satellite.
 
 Say *"Tell everyone dinner is ready"* to any satellite, and every satellite in the house plays
-**your recording**, not a synthetic voice. Mention food and a dinner-triangle chime plays first.
+**your recording**, not a synthetic voice, after a short two-note chime. Mention food and a
+dinner triangle rings instead.
 Missed it? Say *"Repeat"* and the last announcement plays again on the satellite you are talking
 to.
 
@@ -58,9 +59,10 @@ The wake phrase is trimmed off the front of the recording, so people hear only y
 
 Ordinary commands spoken in between ("turn on the kitchen light") are skipped.
 
-**Dinner chime:** announcements that mention dinner, lunch, breakfast, supper, brunch, food, eat,
-eating, pizza, tacos, burgers, pancakes or meal start with a dinner-triangle chime, or with your own
-sound if you set **Dinner bell media**.
+**Chimes:** every announcement and repeat starts with a short two-note chime. Announcements that
+mention dinner, lunch, breakfast, supper, brunch, food, eat, eating, pizza, tacos, burgers, pancakes
+or meal start with a dinner triangle instead, or with your own sound if you set **Dinner bell
+media**.
 
 ## Options
 
@@ -72,8 +74,8 @@ Open the integration entry and choose **Configure**.
 | Minimum / maximum trim (ms) | 450 / 2500 | Where to look for the pause after the wake phrase |
 | Fallback trim (ms) | 1000 | How much to cut when no clear pause is found |
 | Silence threshold | 450 | Loudness below which audio counts as the pause. Raise it in noisy rooms |
-| Chime pitch (Hz) / length (ms) / volume (0–100) | 2150 / 1500 / 50 | The built-in triangle chime |
-| Dinner bell media | *(empty)* | A media ID or URL to play instead of the built-in chime |
+| Chime pitch (Hz) / length (ms) / volume (0–100) | 2150 / 2300 / 75 | The built-in dinner triangle |
+| Dinner bell media | *(empty)* | A media ID or URL to play instead of the built-in dinner triangle |
 
 ## For automations
 

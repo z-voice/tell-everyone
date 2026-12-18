@@ -42,6 +42,7 @@ def _add_clip(
     hass: HomeAssistant,
     entry: MockConfigEntry,
     *,
+    text: str = "tell everyone dinner is ready",
     ttl: float = 300,
     trim_offset: int = 0,
 ):
@@ -49,7 +50,7 @@ def _add_clip(
     assert isinstance(store, ClipStore)
     return store.add(
         entry_id=entry.entry_id,
-        text="tell everyone dinner is ready",
+        text=text,
         pcm=PCM,
         rate=16000,
         width=2,
@@ -124,6 +125,23 @@ async def test_fx_clip_includes_chime_before_voice(
     assert fx.status == 200
     assert len(fx_body) == len(clean_body) + len(chime)
     assert len(fx_body) > len(clean_body)
+    assert fx_body[44 : 44 + len(chime)] == chime
+    assert fx_body[44 + len(chime) :] == PCM
+
+
+async def test_fx_clip_for_non_food_starts_with_announce_chime(
+    hass: HomeAssistant, hass_client_no_auth
+) -> None:
+    """The _fx WAV for a non-food clip starts with the announcement chime."""
+    entry = await _setup_entry(hass)
+    clip = _add_clip(hass, entry, text="tell everyone the meeting starts now")
+    client = await hass_client_no_auth()
+
+    fx = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav")
+    fx_body = await fx.read()
+    chime = audio.generate_announce_chime_pcm(16000, 2, 1)
+
+    assert fx.status == 200
     assert fx_body[44 : 44 + len(chime)] == chime
     assert fx_body[44 + len(chime) :] == PCM
 

@@ -210,6 +210,54 @@ def find_prefix_end(
     return best_index * frame_bytes
 
 
+def _add_ringing_note(
+    mix: list[float],
+    rate: int,
+    frequency: float,
+    start_s: float,
+    attack_s: float,
+    partials: tuple[tuple[float, float, float], ...],
+    gain: float = 1.0,
+) -> None:
+    """Add one ringing note to a mono float sample buffer."""
+    max_frequency = 0.45 * rate
+    active_partials = [
+        (frequency * ratio, amp, decay)
+        for ratio, amp, decay in partials
+        if frequency * ratio < max_frequency
+    ]
+    if not active_partials:
+        return
+
+    two_pi = 2.0 * math.pi
+    first_index = max(0, int(math.floor(start_s * rate)))
+    for index in range(first_index, len(mix)):
+        t = index / rate
+        if t < start_s:
+            continue
+        dt = t - start_s
+        attack = min(dt / attack_s, 1.0)
+        partial_sum = 0.0
+        for partial_freq, amp, decay in active_partials:
+            partial_sum += amp * math.exp(-dt * decay) * math.sin(two_pi * partial_freq * dt)
+        mix[index] += gain * attack * partial_sum
+
+
+def _pack_normalized_pcm(mix: list[float], channels: int, target_peak: float) -> bytes:
+    """Normalize a mono float mix to a target peak and pack as 16-bit PCM."""
+    peak = max((abs(value) for value in mix), default=0.0)
+    if peak <= 0.0 or target_peak <= 0.0:
+        return bytes(len(mix) * 2 * channels)
+
+    scale = target_peak / peak
+    out = bytearray()
+    for value in mix:
+        sample = int(round(value * scale))
+        sample = max(-32768, min(32767, sample))
+        out.extend(struct.pack("<h", sample) * channels)
+    return bytes(out)
+
+
 @lru_cache(maxsize=32)
 def generate_triangle_pcm(
     rate: int,
@@ -227,54 +275,75 @@ def generate_triangle_pcm(
         return b""
 
     total_sec = max(float(duration_ms) / 1000.0, 0.2)
-    # Relative timing scaled to total duration (reference pacing calibrated to 1.5s)
-    scale = total_sec / 1.50
-    strikes = (
-        (0.00 * scale, 0.25 * scale, 0.70),  # Strike 1
-        (0.18 * scale, 0.25 * scale, 0.75),  # Strike 2
-        (0.36 * scale, 1.14 * scale, 1.00),  # Strike 3 (lingering sustain)
-    )
+    scale = total_sec / 2.3
+    total_samples = int(rate * total_sec)
     base_freq = float(base_freq)
-    decay_scale = max(scale, 0.1)
     partials = (
-        (1.000, 0.55, 3.2 / decay_scale),
-        (2.756, 0.35, 5.5 / decay_scale),
-        (5.404, 0.20, 9.0 / decay_scale),
-        (8.933, 0.10, 14.0 / decay_scale),
+        (1.000, 0.55, 1.1 / scale),
+        (2.756, 0.35, 2.0 / scale),
+        (5.404, 0.20, 3.5 / scale),
+        (8.933, 0.10, 6.0 / scale),
     )
-    total_samples = int(float(rate) * total_sec)
-    max_amp = 30000.0 * min(max(float(volume) / 100.0, 0.0), 1.0)
+    strike_starts = (0.002, 0.1264, 0.2444, 0.3556, 0.4768, 0.606, 0.7121, 0.8451)
+    mix = [0.0] * total_samples
+    for index, start in enumerate(strike_starts):
+        gain = 1.0 if index % 2 == 0 else 0.75
+        _add_ringing_note(mix, rate, base_freq, start * scale, 0.0015, partials, gain)
+
     two_pi = 2.0 * math.pi
+    for index in range(total_samples):
+        t = index / rate
+        mix[index] *= 0.88 + 0.12 * math.sin(two_pi * 16.0 * t)
 
-    out = bytearray()
-    for i in range(total_samples):
-        t = i / rate
-        mix = 0.0
-        shimmer = 0.88 + 0.12 * math.sin(two_pi * 16.0 * t)
+    fade_samples = min(total_samples, max(1, int(rate * 0.05)))
+    if fade_samples > 1:
+        fade_start = total_samples - fade_samples
+        for offset in range(fade_samples):
+            mix[fade_start + offset] *= 1.0 - offset / (fade_samples - 1)
+    elif total_samples:
+        mix[-1] = 0.0
 
-        for start, dur, gain in strikes:
-            if start <= t <= start + dur:
-                dt = t - start
-                attack = min(dt / 0.0015, 1.0)
-                if dt > dur - 0.03:
-                    release = max((dur - dt) / 0.03, 0.0)
-                else:
-                    release = 1.0
-                strike_sum = 0.0
-                for ratio, amp, decay in partials:
-                    freq = base_freq * ratio
-                    if freq < rate * 0.45:
-                        strike_sum += amp * math.exp(-dt * decay) * math.sin(two_pi * freq * dt)
-                mix += gain * attack * release * strike_sum
+    volume_fraction = min(max(float(volume) / 100.0, 0.0), 1.0)
+    return _pack_normalized_pcm(mix, channels, volume_fraction * 32767.0)
 
-        sample_value = mix * shimmer
-        sample_value = min(max(sample_value, -1.0), 1.0) * max_amp
-        sample = int(sample_value)
-        sample_bytes = struct.pack("<h", sample)
-        for _ in range(channels):
-            out.extend(sample_bytes)
 
-    return bytes(out)
+@lru_cache(maxsize=32)
+def generate_announce_chime_pcm(rate: int, width: int, channels: int) -> bytes:
+    """Generate the everyday announcement chime as PCM bytes."""
+    rate = int(rate)
+    width = int(width)
+    channels = int(channels)
+    if width != 2:
+        return b""
+
+    total_samples = int(rate * 1.75)
+    mix = [0.0] * total_samples
+    note_a_partials = (
+        (1.0, 0.8, 2.6),
+        (1.0, 0.35, 25.0),
+        (2.0, 0.3, 25.0),
+        (0.5, 0.3, 25.0),
+    )
+    note_b_partials = (
+        (1.0, 1.0, 5.2),
+        (4.0, 0.85, 6.3),
+        (3.0, 0.03, 4.0),
+        (2.0, 0.10, 11.0),
+        (0.5, 0.10, 11.0),
+    )
+    _add_ringing_note(mix, rate, 349.2, 0.0, 0.006, note_a_partials)
+    _add_ringing_note(mix, rate, 466.2, 0.46, 0.006, note_b_partials)
+
+    fade_samples = min(total_samples, max(1, int(rate * 0.45)))
+    if fade_samples > 1:
+        fade_start = total_samples - fade_samples
+        for offset in range(fade_samples):
+            g = 1.0 - offset / (fade_samples - 1)
+            mix[fade_start + offset] *= g * g
+    elif total_samples:
+        mix[-1] = 0.0
+
+    return _pack_normalized_pcm(mix, channels, 0.75 * 32767.0)
 
 
 def create_wav_header(data_len: int, rate: int, width: int, channels: int) -> bytes:

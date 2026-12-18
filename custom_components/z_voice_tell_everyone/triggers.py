@@ -79,7 +79,7 @@ async def _announce(hass: HomeAssistant, targets: list[str], media_id: str) -> N
 
 
 async def _play_on_targets(hass: HomeAssistant, clip: Clip, targets: list[str]) -> None:
-    """Play a clip with the dinner chime or bell rules on the given targets."""
+    """Play a clip with the dinner bell or chime rules on the given targets."""
     bell_media_id = _dinner_bell_media_id(hass, clip)
     if clip.has_food and bell_media_id:
         url = clip_url(hass, clip, fx=False)
@@ -88,7 +88,7 @@ async def _play_on_targets(hass: HomeAssistant, clip: Clip, targets: list[str]) 
         await _announce(hass, targets, bell_media_id)
         await asyncio.sleep(DINNER_BELL_DELAY_S)
     else:
-        url = clip_url(hass, clip, fx=clip.has_food)
+        url = clip_url(hass, clip, fx=True)
         if url is None:
             return
     await _announce(hass, targets, url)

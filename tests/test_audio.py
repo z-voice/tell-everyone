@@ -5,9 +5,21 @@ from __future__ import annotations
 import struct
 
 from custom_components.z_voice_tell_everyone import audio
-from custom_components.z_voice_tell_everyone.const import DEFAULT_OPTIONS
+from custom_components.z_voice_tell_everyone.const import (
+    CONF_TRIANGLE_DURATION_MS,
+    CONF_TRIANGLE_VOLUME,
+    DEFAULT_OPTIONS,
+    DEFAULT_TRIANGLE_BASE_FREQ,
+    DEFAULT_TRIANGLE_DURATION_MS,
+    DEFAULT_TRIANGLE_VOLUME,
+)
 
 from .conftest import make_sine_pcm
+
+
+def _peak(pcm: bytes) -> int:
+    """Return the peak absolute sample of 16-bit mono PCM."""
+    return max(abs(sample) for (sample,) in struct.iter_unpack("<h", pcm))
 
 
 def test_wav_header_has_expected_fields() -> None:
@@ -74,3 +86,68 @@ def test_triangle_chime_is_deterministic_and_cached() -> None:
     assert any(byte != 0 for byte in first)
     assert audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 1500, 50) is first
     assert audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 1500, 50.0) is first
+
+
+def test_triangle_length_matches_duration_and_minimum() -> None:
+    """The triangle lasts the requested duration with a 200 ms minimum."""
+    half_second = audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 500, 75)
+    assert len(half_second) == int(16000 * 0.5) * 2
+    clamped = audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 50, 75)
+    assert len(clamped) == int(16000 * 0.2) * 2
+
+
+def test_triangle_peak_follows_volume() -> None:
+    """The triangle is normalized to the configured volume fraction."""
+    quiet = _peak(audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 200, 25))
+    half = _peak(audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 200, 50))
+    full = _peak(audio.generate_triangle_pcm(16000, 2, 1, 2150.0, 200, 100))
+    assert full == 32767
+    assert abs(half - 0.5 * 32767) <= 1
+    assert abs(quiet - 0.25 * 32767) <= 1
+    assert quiet < half < full
+
+
+def test_triangle_defaults() -> None:
+    """The dinner triangle defaults to 2300 ms, 75% volume and 2150 Hz."""
+    assert DEFAULT_TRIANGLE_DURATION_MS == 2300
+    assert DEFAULT_TRIANGLE_VOLUME == 75
+    assert DEFAULT_TRIANGLE_BASE_FREQ == 2150.0
+    assert DEFAULT_OPTIONS[CONF_TRIANGLE_DURATION_MS] == 2300
+    assert DEFAULT_OPTIONS[CONF_TRIANGLE_VOLUME] == 75
+
+
+def test_chimes_reject_non_16bit_width() -> None:
+    """Both chimes return empty bytes for unsupported sample widths."""
+    assert audio.generate_triangle_pcm(16000, 1, 1, 2150.0, 2300, 75) == b""
+    assert audio.generate_announce_chime_pcm(16000, 1, 1) == b""
+    assert audio.generate_announce_chime_pcm(16000, 3, 1) == b""
+
+
+def test_announce_chime_length_mono_and_stereo() -> None:
+    """The announcement chime is 1.75 s of int16 frames for mono and stereo."""
+    frames = int(16000 * 1.75)
+    mono = audio.generate_announce_chime_pcm(16000, 2, 1)
+    stereo = audio.generate_announce_chime_pcm(16000, 2, 2)
+    assert len(mono) == frames * 2
+    assert len(stereo) == frames * 2 * 2
+
+    mono_samples = struct.unpack(f"<{frames}h", mono)
+    stereo_samples = struct.unpack(f"<{frames * 2}h", stereo)
+    assert stereo_samples[0::2] == mono_samples
+    assert stereo_samples[1::2] == mono_samples
+
+
+def test_announce_chime_is_deterministic_and_cached() -> None:
+    """The announcement chime is deterministic and cached."""
+    first = audio.generate_announce_chime_pcm(16000, 2, 1)
+    second = audio.generate_announce_chime_pcm(16000, 2, 1)
+    assert first == second
+    assert first
+    assert any(byte != 0 for byte in first)
+    assert audio.generate_announce_chime_pcm(16000, 2, 1) is first
+
+
+def test_announce_chime_peak_is_three_quarters_full_scale() -> None:
+    """The announcement chime peaks at 0.75 of full scale."""
+    pcm = audio.generate_announce_chime_pcm(16000, 2, 1)
+    assert abs(_peak(pcm) - 0.75 * 32767) <= 1
