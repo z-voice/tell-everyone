@@ -1,10 +1,22 @@
 {
   "domain": "z_voice_tell_everyone",
   "name": "Z-Voice Tell Everyone",
-  "after_dependencies": ["assist_satellite"],
-  "codeowners": ["@JonoPorter"],
+  "after_dependencies": [
+    "assist_satellite"
+  ],
+  "categories": [
+    "ai_voice.voice_assistants",
+    "ai_voice.speech"
+  ],
+  "codeowners": [
+    "@JonoPorter"
+  ],
   "config_flow": true,
-  "dependencies": ["conversation", "http", "stt"],
+  "dependencies": [
+    "conversation",
+    "http",
+    "stt"
+  ],
   "documentation": "https://github.com/z-voice/tell-everyone",
   "integration_type": "service",
   "iot_class": "calculated",
