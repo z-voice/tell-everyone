@@ -53,6 +53,25 @@ def test_add_and_get_fields(clock: FakeClock) -> None:
     assert store.get(clip.id) is clip
 
 
+def test_trim_offset_defaults_to_zero_and_stays_frame_aligned(clock: FakeClock) -> None:
+    """Clips store full PCM and a frame-aligned trim offset."""
+    store = ClipStore()
+    clip = _add(store, "tell everyone dinner is ready")
+    assert clip.trim_offset == 0
+
+    trimmed = store.add(
+        entry_id="entry-1",
+        text="tell everyone dinner is ready",
+        pcm=b"\x01\x02" * 10,
+        rate=16000,
+        width=2,
+        channels=1,
+        trim_offset=5,
+    )
+    assert trimmed.pcm == b"\x01\x02" * 10
+    assert trimmed.trim_offset == 4
+
+
 def test_ttl_expiry(clock: FakeClock) -> None:
     """Clips expire from get, active and purge after their TTL."""
     store = ClipStore()

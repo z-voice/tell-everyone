@@ -70,6 +70,7 @@ async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
                     "created": clip.created_utc.isoformat(),
                     "url": clip_url(hass, clip),
                     "fx_url": clip_url(hass, clip, fx=True),
+                    "raw_url": clip_url(hass, clip, raw=True),
                 }
             )
     return {"clips": clips}

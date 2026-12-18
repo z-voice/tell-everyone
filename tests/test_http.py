@@ -38,7 +38,13 @@ async def _setup_entry(hass: HomeAssistant, options: dict | None = None) -> Mock
     return entry
 
 
-def _add_clip(hass: HomeAssistant, entry: MockConfigEntry, *, ttl: float = 300):
+def _add_clip(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    *,
+    ttl: float = 300,
+    trim_offset: int = 0,
+):
     store = hass.data[DOMAIN]
     assert isinstance(store, ClipStore)
     return store.add(
@@ -49,6 +55,7 @@ def _add_clip(hass: HomeAssistant, entry: MockConfigEntry, *, ttl: float = 300):
         width=2,
         channels=1,
         ttl_seconds=ttl,
+        trim_offset=trim_offset,
     )
 
 
@@ -65,6 +72,31 @@ async def test_clean_clip_is_served_without_auth(hass: HomeAssistant, hass_clien
     assert response.headers["Content-Type"].startswith("audio/wav")
     assert len(body) == 44 + len(PCM)
     assert body[44:] == PCM
+
+
+async def test_trimmed_clip_and_raw_clip_use_expected_pcm(
+    hass: HomeAssistant, hass_client_no_auth
+) -> None:
+    """Clean/fx WAVs start at trim_offset while _raw.wav serves the full recording."""
+    entry = await _setup_entry(hass)
+    clip = _add_clip(hass, entry, trim_offset=32)
+    assert clip.trim_offset == 32
+    client = await hass_client_no_auth()
+
+    clean = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}.wav")
+    raw = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}_raw.wav")
+    fx = await client.get(f"/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav")
+    clean_body = await clean.read()
+    raw_body = await raw.read()
+    fx_body = await fx.read()
+
+    assert clean.status == 200
+    assert raw.status == 200
+    assert fx.status == 200
+    assert clean_body[44:] == PCM[32:]
+    assert raw_body[44:] == PCM
+    assert len(raw_body) == 44 + len(PCM)
+    assert fx_body.endswith(PCM[32:])
 
 
 async def test_fx_clip_includes_chime_before_voice(

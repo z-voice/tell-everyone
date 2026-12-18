@@ -33,6 +33,7 @@ class Clip:
     created: float
     created_utc: datetime
     expires: float
+    trim_offset: int = 0
 
 
 class ClipStore:
@@ -52,23 +53,29 @@ class ClipStore:
         width: int,
         channels: int,
         ttl_seconds: float | None = None,
+        trim_offset: int = 0,
     ) -> Clip:
         """Create and store a clip, returning it."""
         now = time.monotonic()
         ttl = self._default_ttl_seconds if ttl_seconds is None else float(ttl_seconds)
+        pcm_bytes = bytes(pcm)
+        frame_align = max(1, int(width) * int(channels))
+        trim_offset = max(0, min(int(trim_offset), len(pcm_bytes)))
+        trim_offset -= trim_offset % frame_align
         clip = Clip(
             id=secrets.token_urlsafe(16),
             entry_id=entry_id,
             text=text,
             is_announce=bool(ANNOUNCE_RE.search(text)),
             has_food=bool(FOOD_RE.search(text)),
-            pcm=bytes(pcm),
+            pcm=pcm_bytes,
             rate=int(rate),
             width=int(width),
             channels=int(channels),
             created=now,
             created_utc=datetime.now(UTC),
             expires=now + ttl,
+            trim_offset=trim_offset,
         )
         self._clips[clip.id] = clip
         return clip

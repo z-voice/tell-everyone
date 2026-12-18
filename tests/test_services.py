@@ -80,6 +80,7 @@ async def test_get_clips_returns_newest_first_with_urls(hass: HomeAssistant, mon
         "created",
         "url",
         "fx_url",
+        "raw_url",
     }
     for item in items:
         assert set(item) == expected_keys
@@ -93,6 +94,9 @@ async def test_get_clips_returns_newest_first_with_urls(hass: HomeAssistant, mon
     assert newest_item["age_seconds"] == 3
     assert newest_item["url"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{newer.id}.wav")
     assert newest_item["fx_url"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{newer.id}_fx.wav")
+    assert newest_item["raw_url"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{newer.id}_raw.wav"
+    )
     assert newest_item["created"] == newer.created_utc.isoformat()
 
     assert oldest_item["text"] == "hello world"
@@ -101,6 +105,9 @@ async def test_get_clips_returns_newest_first_with_urls(hass: HomeAssistant, mon
     assert oldest_item["age_seconds"] == 8
     assert oldest_item["url"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{older.id}.wav")
     assert oldest_item["fx_url"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{older.id}_fx.wav")
+    assert oldest_item["raw_url"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{older.id}_raw.wav"
+    )
 
 
 async def test_get_clips_empty_store_returns_empty_list(hass: HomeAssistant) -> None:

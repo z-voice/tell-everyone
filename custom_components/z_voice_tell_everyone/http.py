@@ -23,7 +23,7 @@ from .const import (
 )
 
 CLIP_URL_PATH = "/api/z_voice_tell_everyone/clip/{clip_file}"
-_CLIP_FILE_RE = re.compile(r"^([A-Za-z0-9_-]{22})(_fx)?\.wav$")
+_CLIP_FILE_RE = re.compile(r"^([A-Za-z0-9_-]{22})(_raw|_fx)?\.wav$")
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -39,12 +39,17 @@ def clip_base_url(hass: HomeAssistant) -> str | None:
         return None
 
 
-def clip_url(hass: HomeAssistant, clip: Clip, *, fx: bool = False) -> str | None:
-    """Return the clean or dinner-chime URL for a clip, or None without a base URL."""
+def clip_url(hass: HomeAssistant, clip: Clip, *, fx: bool = False, raw: bool = False) -> str | None:
+    """Return the clean, dinner-chime or raw URL for a clip, or None without a base URL."""
     base_url = clip_base_url(hass)
     if base_url is None:
         return None
-    suffix = "_fx.wav" if fx else ".wav"
+    if fx:
+        suffix = "_fx.wav"
+    elif raw:
+        suffix = "_raw.wav"
+    else:
+        suffix = ".wav"
     return f"{base_url}/api/z_voice_tell_everyone/clip/{clip.id}{suffix}"
 
 
@@ -57,7 +62,9 @@ def clip_options(hass: HomeAssistant, clip: Clip) -> Mapping[str, Any]:
     return options
 
 
-def render_clip_wav(clip: Clip, chime_options: Mapping[str, Any] | None) -> bytes:
+def render_clip_wav(
+    clip: Clip, chime_options: Mapping[str, Any] | None, raw: bool = False
+) -> bytes:
     """Render a clip as a WAV file, preceded by the triangle chime when options are given.
 
     Pure function so it can run in an executor thread; read options on the event loop.
@@ -73,7 +80,8 @@ def render_clip_wav(clip: Clip, chime_options: Mapping[str, Any] | None) -> byte
             options[CONF_TRIANGLE_DURATION_MS],
             options[CONF_TRIANGLE_VOLUME],
         )
-    return audio.render_wav(clip.pcm, clip.rate, clip.width, clip.channels, chime)
+    voice_pcm = clip.pcm if raw else clip.pcm[clip.trim_offset :]
+    return audio.render_wav(voice_pcm, clip.rate, clip.width, clip.channels, chime)
 
 
 class ClipView(HomeAssistantView):
@@ -89,7 +97,7 @@ class ClipView(HomeAssistantView):
         if match is None:
             raise web.HTTPNotFound
 
-        clip_id, fx_suffix = match.groups()
+        clip_id, variant = match.groups()
         hass = request.app[KEY_HASS]
         store = hass.data.get(DOMAIN)
         if not isinstance(store, ClipStore):
@@ -99,6 +107,8 @@ class ClipView(HomeAssistantView):
         if clip is None:
             raise web.HTTPNotFound
 
-        chime_options = clip_options(hass, clip) if fx_suffix is not None else None
-        wav = await hass.async_add_executor_job(render_clip_wav, clip, chime_options)
+        chime_options = clip_options(hass, clip) if variant == "_fx" else None
+        wav = await hass.async_add_executor_job(
+            render_clip_wav, clip, chime_options, variant == "_raw"
+        )
         return web.Response(body=wav, content_type="audio/wav")

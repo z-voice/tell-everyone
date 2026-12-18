@@ -21,7 +21,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.z_voice_tell_everyone import audio
 from custom_components.z_voice_tell_everyone.const import (
+    ANNOUNCE_RE,
     CONF_STT_ENTITY_ID,
     DOMAIN,
 )
@@ -150,15 +152,19 @@ async def test_audio_and_result_pass_through_and_clip_is_stored(
     assert clip.width == 2
     assert clip.channels == 1
     assert clip.is_announce is False
+    assert clip.trim_offset == 0
 
 
 async def test_announcement_clip_is_trimmed(hass: HomeAssistant) -> None:
-    """Announcement clips are stored from the smart trim offset."""
+    """Announcement clips keep full PCM and store the transcript-guided trim offset."""
     fake = FakeWrappedSTT()
-    fake.result = SpeechResult("Tell everyone dinner is ready", SpeechResultState.SUCCESS)
+    text = "Tell everyone dinner is ready"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
     pcm = make_sine_pcm(16000, 600, 440.0, 10000.0)
     pcm += bytes(200 * 32)
     pcm += make_sine_pcm(16000, 400, 440.0, 10000.0)
+    prefix = ANNOUNCE_RE.match(text).group(0)
+    expected_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, prefix, {})
 
     wrapper, _entry = await setup_integration(hass, fake)
     result = await wrapper.async_process_audio_stream(
@@ -167,10 +173,13 @@ async def test_announcement_clip_is_trimmed(hass: HomeAssistant) -> None:
     assert result is fake.result
 
     clip = hass.data[DOMAIN].active()[0]
-    assert clip.text == "Tell everyone dinner is ready"
+    assert clip.text == text
     assert clip.is_announce is True
     assert clip.has_food is True
-    assert clip.pcm == pcm[730 * 32 :]
+    assert clip.pcm == pcm
+    assert clip.trim_offset == expected_offset
+    assert clip.trim_offset % 2 == 0
+    assert 600 * 32 <= clip.trim_offset <= 800 * 32
 
 
 async def test_caching_failure_does_not_affect_result(

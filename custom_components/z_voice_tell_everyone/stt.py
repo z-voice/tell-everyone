@@ -168,9 +168,18 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         channels = int(metadata.channel)
         pcm = bytes(captured)
 
-        if ANNOUNCE_RE.search(result.text):
-            offset = audio.detect_smart_offset(pcm, rate, width, channels, self._entry.options)
-            pcm = pcm[offset:]
+        trim_offset = 0
+        match = ANNOUNCE_RE.match(result.text)
+        if match is not None:
+            trim_offset = audio.find_prefix_end(
+                pcm,
+                rate,
+                width,
+                channels,
+                result.text,
+                match.group(0),
+                self._entry.options,
+            )
 
         if not pcm:
             return
@@ -188,4 +197,5 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             width=width,
             channels=channels,
             ttl_seconds=self._entry.options.get(CONF_TTL_SECONDS, DEFAULT_TTL_SECONDS),
+            trim_offset=trim_offset,
         )

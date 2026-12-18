@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
+import numpy as np
+
 from .const import (
     CONF_FALLBACK_TRIM_MS,
     CONF_MAX_TRIM_MS,
@@ -84,6 +86,128 @@ def detect_smart_offset(
         pos += frame_bytes
 
     return min(len(pcm), fallback_trim_ms * bytes_per_ms)
+
+
+def _align_offset(offset: int, pcm_len: int, frame_align: int) -> int:
+    """Clamp and align a byte offset down to a whole frame."""
+    offset = max(0, min(int(offset), pcm_len))
+    return offset - (offset % frame_align)
+
+
+def find_prefix_end(
+    pcm: bytes,
+    rate: int,
+    width: int,
+    channels: int,
+    text: str,
+    prefix: str,
+    options: Mapping[str, Any] | Any | None = None,
+) -> int:
+    """Return the byte offset where an announcement prefix ends."""
+    rate = int(rate)
+    width = int(width)
+    channels = int(channels)
+    frame_align = max(1, width * channels)
+
+    def _fallback() -> int:
+        offset = detect_smart_offset(pcm, rate, width, channels, options)
+        return _align_offset(offset, len(pcm), frame_align)
+
+    if width != 2 or rate <= 0 or channels <= 0:
+        return _fallback()
+
+    # 10 ms frames: tuned on synthesized speech, where they placed cuts much closer
+    # to the true word boundary than 20 ms frames.
+    frame_ms = 10
+    run = 60 // frame_ms  # frames in a row needed to count as speech onset/offset
+    frame_samples = (rate * frame_ms) // 1000
+    if frame_samples <= 0:
+        return _fallback()
+    frame_bytes = frame_samples * frame_align
+    if len(pcm) < frame_bytes:
+        return _fallback()
+
+    usable_len = (len(pcm) // frame_align) * frame_align
+    samples = np.frombuffer(pcm[:usable_len], dtype="<i2").astype(np.float64)
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+
+    frame_count = samples.size // frame_samples
+    if frame_count == 0:
+        return _fallback()
+    frames = samples[: frame_count * frame_samples].reshape(frame_count, frame_samples)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+
+    noise_floor = float(np.percentile(rms, 20))
+    peak = float(np.percentile(rms, 95))
+    threshold_option = float(
+        _option(options, CONF_SILENCE_RMS_THRESHOLD, DEFAULT_SILENCE_RMS_THRESHOLD)
+    )
+    threshold = max(threshold_option, 3.0 * noise_floor)
+    threshold = min(threshold, 0.3 * peak)
+    if threshold <= 0.0:
+        return _fallback()
+
+    above = rms > threshold
+    onset: int | None = None
+    for index in range(frame_count - run + 1):
+        if above[index : index + run].all():
+            onset = index
+            break
+
+    offset: int | None = None
+    for index in range(frame_count - 1, run - 2, -1):
+        if above[index - run + 1 : index + 1].all():
+            offset = index
+            break
+
+    if onset is None or offset is None or (offset - onset) * frame_ms < 300:
+        return _fallback()
+
+    def _letters(value: str) -> int:
+        return sum(1 for char in value.casefold() if "a" <= char <= "z")
+
+    total_letters = _letters(text)
+    if total_letters == 0:
+        return _fallback()
+    fraction = _letters(prefix) / total_letters
+    est = onset + fraction * (offset - onset)
+
+    half_window = max(150.0 / frame_ms, 0.35 * (est - onset))
+    low = max(onset + 100.0 / frame_ms, est - half_window)
+    high = min(offset - 100.0 / frame_ms, est + half_window)
+    first = int(math.ceil(low - 1e-9))
+    last = int(math.floor(high + 1e-9))
+    if first > last:
+        first = last = max(onset, min(offset, int(round(est))))
+
+    # Pick the gap on a ~60 ms moving average so dips between syllables inside a word
+    # do not win; the forward snap below then works on the unsmoothed frames.
+    smooth = max(1, 60 // frame_ms) | 1
+    padded = np.pad(rms, (smooth // 2, smooth // 2), mode="edge")
+    smoothed = np.convolve(padded, np.ones(smooth) / smooth, mode="valid")
+
+    best_index = first
+    best_score = math.inf
+    for index in range(first, last + 1):
+        score = smoothed[index] / threshold + 0.5 * abs(index - est) / half_window
+        if score < best_score:
+            best_score = score
+            best_index = index
+
+    # The quietest point is often still inside the prefix's fading last sound; when it
+    # is a real gap, move forward to just before the message starts again (at most
+    # 150 ms). Without a gap (words run together) a forward move would eat the message.
+    if rms[best_index] < threshold:
+        resume_level = max(2.0 * rms[best_index], 0.5 * threshold)
+        resume = best_index
+        while resume < min(frame_count - 1, best_index + 150 // frame_ms) and (
+            rms[resume] < resume_level
+        ):
+            resume += 1
+        best_index = max(best_index, resume - 1)
+
+    return best_index * frame_bytes
 
 
 @lru_cache(maxsize=32)
