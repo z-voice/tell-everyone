@@ -2,20 +2,77 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta
 from functools import partial
+from typing import Any
 
+import probatio
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+)
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.typing import ConfigType
 
 from .clips import ClipStore
 from .const import DOMAIN
+from .http import ClipView, clip_url
+from .triggers import async_register_triggers
 
 PURGE_INTERVAL = timedelta(seconds=15)
 _PURGE_UNSUB_KEY = f"{DOMAIN}_purge_unsub"
 _ACTIVE_ENTRIES_KEY = f"{DOMAIN}_active_entries"
+_TRIGGERS_UNSUB_KEY = f"{DOMAIN}_triggers_unsub"
+_HTTP_VIEW_KEY = f"{DOMAIN}_http_view"
+SERVICE_GET_CLIPS = "get_clips"
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the HTTP view and services once."""
+    if not hass.data.get(_HTTP_VIEW_KEY):
+        hass.http.register_view(ClipView())
+        hass.data[_HTTP_VIEW_KEY] = True
+    if not hass.services.has_service(DOMAIN, SERVICE_GET_CLIPS):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_GET_CLIPS,
+            _async_handle_get_clips,
+            schema=probatio.Schema({}),
+            supports_response=SupportsResponse.ONLY,
+        )
+    return True
+
+
+async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
+    """Return active clips with their playback URLs, newest first."""
+    hass = call.hass
+    store = hass.data.get(DOMAIN)
+    now = time.monotonic()
+    clips: list[dict[str, Any]] = []
+    if isinstance(store, ClipStore):
+        for clip in store.active():
+            clips.append(
+                {
+                    "id": clip.id,
+                    "text": clip.text,
+                    "is_announce": clip.is_announce,
+                    "has_food": clip.has_food,
+                    "age_seconds": max(0, int(now - clip.created)),
+                    "created": clip.created_utc.isoformat(),
+                    "url": clip_url(hass, clip),
+                    "fx_url": clip_url(hass, clip, fx=True),
+                }
+            )
+    return {"clips": clips}
 
 
 @callback
@@ -35,6 +92,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     active_entries = hass.data.setdefault(_ACTIVE_ENTRIES_KEY, set())
     active_entries.add(entry.entry_id)
+    if _TRIGGERS_UNSUB_KEY not in hass.data:
+        hass.data[_TRIGGERS_UNSUB_KEY] = async_register_triggers(hass)
     if _PURGE_UNSUB_KEY not in hass.data:
         hass.data[_PURGE_UNSUB_KEY] = async_track_time_interval(
             hass, partial(_purge_clips, hass), PURGE_INTERVAL
@@ -67,4 +126,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         unsub = hass.data.pop(_PURGE_UNSUB_KEY, None)
         if unsub is not None:
             unsub()
+        unsub_triggers = hass.data.pop(_TRIGGERS_UNSUB_KEY, None)
+        if unsub_triggers is not None:
+            unsub_triggers()
     return True

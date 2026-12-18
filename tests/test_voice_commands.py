@@ -1,0 +1,298 @@
+"""Tests for the announce and repeat conversation triggers."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_mock_service,
+)
+
+from custom_components.z_voice_tell_everyone import triggers
+from custom_components.z_voice_tell_everyone.clips import ClipStore
+from custom_components.z_voice_tell_everyone.const import (
+    CONF_DINNER_BELL_MEDIA_ID,
+    CONF_STT_ENTITY_ID,
+    DOMAIN,
+)
+
+BASE_URL = "http://192.168.1.10:8123"
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Replace playback sleeps with an immediate fake and record delays."""
+    recorded: list[float] = []
+
+    async def _sleep(delay: float) -> None:
+        recorded.append(delay)
+
+    monkeypatch.setattr(triggers.asyncio, "sleep", _sleep)
+    return recorded
+
+
+async def _setup_entry(
+    hass: HomeAssistant,
+    *,
+    options: dict[str, Any] | None = None,
+    stt_entity: str = "stt.missing",
+) -> MockConfigEntry:
+    """Set up the integration from one config entry."""
+    hass.config.internal_url = BASE_URL
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_STT_ENTITY_ID: stt_entity},
+        unique_id=stt_entity,
+        title="Missing (Tell Everyone)",
+        options=options or {},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+def _add_clip(hass: HomeAssistant, entry: MockConfigEntry, text: str):
+    """Store a small clip in the integration's store."""
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    return store.add(
+        entry_id=entry.entry_id,
+        text=text,
+        pcm=b"\x01\x02" * 16,
+        rate=16000,
+        width=2,
+        channels=1,
+        ttl_seconds=300,
+    )
+
+
+def _speech(result) -> str:
+    """Return the plain speech text of a conversation result."""
+    return result.response.speech.get("plain", {}).get("speech", "")
+
+
+async def test_announce_food_plays_fx_on_all_satellites(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A food announcement plays the chime clip on every satellite."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    hass.states.async_set("assist_satellite.living", "idle")
+    clip = _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    result = await triggers_converse(hass, "tell everyone dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert set(calls[0].data["entity_id"]) == {
+        "assist_satellite.kitchen",
+        "assist_satellite.living",
+    }
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
+    )
+    assert calls[0].data["preannounce"] is False
+    assert [delay for delay in sleeps if delay] == [1.5]
+
+
+async def test_announce_non_food_plays_clean_url(hass: HomeAssistant, sleeps: list[float]) -> None:
+    """A non-food announcement plays the clean clip URL."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    clip = _add_clip(hass, entry, "tell everyone the meeting starts now")
+
+    result = await triggers_converse(hass, "tell everyone the meeting starts now")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["media_id"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}.wav")
+
+
+async def test_announce_dinner_bell_plays_bell_then_clean_clip(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A configured dinner bell plays first, then the clean clip."""
+    entry = await _setup_entry(hass, options={CONF_DINNER_BELL_MEDIA_ID: "media-source://bell.mp3"})
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    clip = _add_clip(hass, entry, "announce lunch is ready")
+
+    result = await triggers_converse(hass, "announce lunch is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 2
+    assert calls[0].data["media_id"] == "media-source://bell.mp3"
+    assert calls[1].data["media_id"] == (f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}.wav")
+    for call in calls:
+        assert call.data["entity_id"] == ["assist_satellite.kitchen"]
+        assert call.data["preannounce"] is False
+    assert [delay for delay in sleeps if delay] == [1.5, 2.0]
+
+
+async def test_announce_without_matching_clip_is_sorry(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """An announcement with no stored recording gets the sorry reply."""
+    await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+
+    result = await triggers_converse(hass, "tell everyone dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sorry, I didn't get a recording of that."
+    assert calls == []
+
+
+async def test_repeat_plays_latest_announcement_on_asking_satellite(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Repeat plays the newest announcement only on the asking satellite."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    hass.states.async_set("assist_satellite.living", "idle")
+    announce = _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "turn on the kitchen light")
+
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{announce.id}_fx.wav"
+    )
+    assert [delay for delay in sleeps if delay] == [1.5]
+
+
+async def test_repeat_uses_device_registry_when_satellite_id_missing(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A device id maps to that device's assist_satellite entity."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    hass.states.async_set("assist_satellite.porch", "idle")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "porch-device")},
+    )
+    porch = er.async_get(hass).async_get_or_create(
+        "assist_satellite",
+        "test",
+        "porch-unique-id",
+        suggested_object_id="porch",
+        device_id=device.id,
+    )
+
+    result = await triggers_converse(hass, "what did they say", device_id=device.id)
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [porch.entity_id]
+
+
+async def test_repeat_without_announcement_says_nothing_to_repeat(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Repeat without a stored announcement gets the nothing-to-repeat reply."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_clip(hass, entry, "turn on the kitchen light")
+
+    result = await triggers_converse(hass, "say that again")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's nothing to repeat."
+    assert calls == []
+
+
+async def test_normal_sentence_is_not_handled_by_our_triggers(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A normal sentence does not hit the announce or repeat callbacks."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    result = await triggers_converse(hass, "turn on the kitchen light")
+    await hass.async_block_till_done()
+
+    assert _speech(result) not in {
+        "Telling everyone.",
+        "Sorry, I didn't get a recording of that.",
+        "There's nothing to repeat.",
+    }
+    assert calls == []
+
+
+async def test_triggers_unregister_when_last_entry_unloads(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Triggers stay registered until the last config entry unloads."""
+    entry1 = await _setup_entry(hass, stt_entity="stt.missing_1")
+    entry2 = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_STT_ENTITY_ID: "stt.missing_2"},
+        unique_id="stt.missing_2",
+        title="Missing 2 (Tell Everyone)",
+    )
+    entry2.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry2.entry_id)
+    await hass.async_block_till_done()
+
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle")
+    _add_clip(hass, entry1, "tell everyone dinner is ready")
+
+    assert await hass.config_entries.async_unload(entry1.entry_id)
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+    assert _speech(result) == ""
+    assert len(calls) == 1
+
+    calls.clear()
+    assert await hass.config_entries.async_unload(entry2.entry_id)
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+    assert _speech(result) != ""
+    assert _speech(result) != "There's nothing to repeat."
+    assert calls == []
+
+
+async def triggers_converse(
+    hass: HomeAssistant,
+    text: str,
+    *,
+    satellite_id: str | None = None,
+    device_id: str | None = None,
+):
+    """Run text through the real conversation component."""
+    from homeassistant.components.conversation import async_converse
+
+    return await async_converse(
+        hass,
+        text,
+        None,
+        Context(),
+        language="en",
+        satellite_id=satellite_id,
+        device_id=device_id,
+    )

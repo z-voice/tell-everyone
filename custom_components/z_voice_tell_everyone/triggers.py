@@ -1,0 +1,152 @@
+"""Conversation trigger sentences that announce and repeat cached clips."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+from homeassistant.components.conversation.agent_manager import get_agent_manager
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+
+from .clips import Clip, ClipStore
+from .const import CONF_DINNER_BELL_MEDIA_ID, DOMAIN
+from .http import clip_options, clip_url
+
+if TYPE_CHECKING:
+    from hassil.recognize import RecognizeResult
+    from homeassistant.components.conversation.models import ConversationInput
+
+ANNOUNCE_SENTENCES = ["tell everyone {message}", "announce [that] {message}"]
+REPEAT_SENTENCES = ["repeat [that]", "what did they say", "say that again"]
+
+ANNOUNCE_DELAY_S = 1.5
+DINNER_BELL_DELAY_S = 2.0
+
+REPLY_ANNOUNCE = "Telling everyone."
+REPLY_NO_RECORDING = "Sorry, I didn't get a recording of that."
+REPLY_NOTHING_TO_REPEAT = "There's nothing to repeat."
+
+
+def _store(hass: HomeAssistant) -> ClipStore | None:
+    """Return the integration's clip store, if it has been created."""
+    store = hass.data.get(DOMAIN)
+    return store if isinstance(store, ClipStore) else None
+
+
+def _all_satellites(hass: HomeAssistant) -> list[str]:
+    """Return every assist_satellite entity id."""
+    return [
+        state.entity_id
+        for state in hass.states.async_all()
+        if state.entity_id.startswith("assist_satellite.")
+    ]
+
+
+def _dinner_bell_media_id(hass: HomeAssistant, clip: Clip) -> str:
+    """Return the configured dinner bell media id, or an empty string."""
+    value = clip_options(hass, clip).get(CONF_DINNER_BELL_MEDIA_ID, "")
+    media_id = "" if value is None else str(value)
+    return media_id if media_id.strip() else ""
+
+
+def _repeat_targets(
+    hass: HomeAssistant, satellite_id: str | None, device_id: str | None
+) -> list[str]:
+    """Return the satellites that should repeat the announcement."""
+    if satellite_id:
+        return [satellite_id]
+    if device_id:
+        ent_reg = er.async_get(hass)
+        for entry in er.async_entries_for_device(
+            ent_reg, device_id, include_disabled_entities=True
+        ):
+            if entry.entity_id.startswith("assist_satellite."):
+                return [entry.entity_id]
+    return _all_satellites(hass)
+
+
+async def _announce(hass: HomeAssistant, targets: list[str], media_id: str) -> None:
+    """Ask the target satellites to announce a media item."""
+    await hass.services.async_call(
+        "assist_satellite",
+        "announce",
+        {"entity_id": targets, "media_id": media_id, "preannounce": False},
+        blocking=False,
+    )
+
+
+async def _play_on_targets(hass: HomeAssistant, clip: Clip, targets: list[str]) -> None:
+    """Play a clip with the dinner chime or bell rules on the given targets."""
+    bell_media_id = _dinner_bell_media_id(hass, clip)
+    if clip.has_food and bell_media_id:
+        await _announce(hass, targets, bell_media_id)
+        await asyncio.sleep(DINNER_BELL_DELAY_S)
+        url = clip_url(hass, clip, fx=False)
+    else:
+        url = clip_url(hass, clip, fx=clip.has_food)
+    await _announce(hass, targets, url)
+
+
+async def _play_announce(hass: HomeAssistant, clip: Clip) -> None:
+    """Wait for the asking satellite's reply, then play on every satellite."""
+    await asyncio.sleep(ANNOUNCE_DELAY_S)
+    targets = _all_satellites(hass)
+    if not targets:
+        return
+    await _play_on_targets(hass, clip, targets)
+
+
+async def _play_repeat(
+    hass: HomeAssistant,
+    clip: Clip,
+    satellite_id: str | None,
+    device_id: str | None,
+) -> None:
+    """Wait for the asking satellite's reply, then repeat on that satellite."""
+    await asyncio.sleep(ANNOUNCE_DELAY_S)
+    targets = _repeat_targets(hass, satellite_id, device_id)
+    if not targets:
+        return
+    await _play_on_targets(hass, clip, targets)
+
+
+@callback
+def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
+    """Register the announce and repeat conversation triggers."""
+    manager = get_agent_manager(hass)
+
+    async def announce_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
+        """Play back the recording matching the spoken announcement."""
+        store = _store(hass)
+        clip = store.find_recent_by_text(user_input.text) if store is not None else None
+        if clip is None:
+            return REPLY_NO_RECORDING
+        hass.async_create_background_task(_play_announce(hass, clip), name=f"{DOMAIN}_announce")
+        return REPLY_ANNOUNCE
+
+    async def repeat_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
+        """Repeat the latest announcement on the asking satellite."""
+        store = _store(hass)
+        clip = store.latest_announce() if store is not None else None
+        if clip is None:
+            return REPLY_NOTHING_TO_REPEAT
+        hass.async_create_background_task(
+            _play_repeat(hass, clip, user_input.satellite_id, user_input.device_id),
+            name=f"{DOMAIN}_repeat",
+        )
+        # default_agent._handle_trigger_result treats an explicit "" from a trigger
+        # as the final response (response_set_by_trigger=True) and sets empty speech.
+        # assist_pipeline skips TTS when tts_input.strip() is empty, so "" is silent.
+        return ""
+
+    unregister_announce = manager.register_trigger(ANNOUNCE_SENTENCES, announce_callback)
+    unregister_repeat = manager.register_trigger(REPEAT_SENTENCES, repeat_callback)
+
+    @callback
+    def unregister() -> None:
+        """Unregister both conversation triggers."""
+        unregister_announce()
+        unregister_repeat()
+
+    return unregister

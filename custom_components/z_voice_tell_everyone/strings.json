@@ -47,5 +47,11 @@
         "title": "Z-Voice Tell Everyone options"
       }
     }
+  },
+  "services": {
+    "get_clips": {
+      "name": "Get clips",
+      "description": "Return the clips currently held in memory, newest first."
+    }
   }
 }
