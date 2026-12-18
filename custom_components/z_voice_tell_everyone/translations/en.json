@@ -23,6 +23,7 @@
     "step": {
       "init": {
         "data": {
+          "cache_all_voice": "Cache all voice",
           "dinner_bell_media_id": "Dinner bell media ID",
           "fallback_trim_ms": "Fallback trim (ms)",
           "max_trim_ms": "Maximum trim (ms)",
@@ -34,6 +35,7 @@
           "ttl_seconds": "Clip retention (s)"
         },
         "data_description": {
+          "cache_all_voice": "Keep every voice command in memory for automations, not just announcements. When off, only announcements are kept.",
           "dinner_bell_media_id": "Optional media ID to play before food announcements.",
           "fallback_trim_ms": "Audio kept when the fallback trim path is used (no clear speech found).",
           "max_trim_ms": "Upper limit for fallback announcement trimming.",

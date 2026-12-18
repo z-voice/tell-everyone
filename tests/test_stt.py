@@ -24,7 +24,9 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.z_voice_tell_everyone import audio
 from custom_components.z_voice_tell_everyone.const import (
     ANNOUNCE_RE,
+    CONF_CACHE_ALL_VOICE,
     CONF_STT_ENTITY_ID,
+    DEFAULT_OPTIONS,
     DOMAIN,
 )
 from custom_components.z_voice_tell_everyone.stt import TellEveryoneSTTEntity
@@ -132,7 +134,7 @@ async def test_audio_and_result_pass_through_and_clip_is_stored(
 ) -> None:
     """Audio streams unchanged, the result is returned unchanged, and a clip is stored."""
     fake = FakeWrappedSTT()
-    wrapper, _entry = await setup_integration(hass, fake)
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
     assert wrapper.available is True
     assert wrapper.supported_languages == fake.supported_languages
     assert wrapper.audio_processing == fake.audio_processing
@@ -153,6 +155,56 @@ async def test_audio_and_result_pass_through_and_clip_is_stored(
     assert clip.channels == 1
     assert clip.is_announce is False
     assert clip.trim_offset == 0
+
+
+async def test_default_cache_all_voice_drops_non_announcements(
+    hass: HomeAssistant,
+) -> None:
+    """With the default off, only announcements are stored; normal commands are dropped."""
+    assert DEFAULT_OPTIONS[CONF_CACHE_ALL_VOICE] is False
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+
+    command = "turn on the kitchen light"
+    fake.result = SpeechResult(command, SpeechResultState.SUCCESS)
+    chunks = [b"\x01\x02", b"\x03\x04"]
+    result = await wrapper.async_process_audio_stream(make_metadata(), collect_chunks(chunks))
+    assert result is fake.result
+    assert fake.received == chunks
+    assert hass.data[DOMAIN].active() == []
+
+    announcement = "tell everyone dinner is ready"
+    fake.result = SpeechResult(announcement, SpeechResultState.SUCCESS)
+    announcement_chunks = [b"\x05\x06"]
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks(announcement_chunks)
+    )
+    assert result is fake.result
+    assert fake.received == chunks + announcement_chunks
+    clips = hass.data[DOMAIN].active()
+    assert [clip.text for clip in clips] == [announcement]
+
+
+async def test_cache_all_voice_stores_every_utterance(hass: HomeAssistant) -> None:
+    """With the option on, announcements and normal commands are both stored."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
+
+    for text, pcm in (
+        ("turn on the kitchen light", b"\x01\x02"),
+        ("tell everyone dinner is ready", b"\x03\x04"),
+    ):
+        fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+        result = await wrapper.async_process_audio_stream(make_metadata(), collect_chunks([pcm]))
+        assert result is fake.result
+        assert fake.received[-1] == pcm
+
+    clips = hass.data[DOMAIN].active()
+    assert [clip.text for clip in clips] == [
+        "tell everyone dinner is ready",
+        "turn on the kitchen light",
+    ]
+    assert [clip.is_announce for clip in clips] == [True, False]
 
 
 async def test_announcement_clip_is_trimmed(hass: HomeAssistant) -> None:
@@ -187,7 +239,7 @@ async def test_caching_failure_does_not_affect_result(
 ) -> None:
     """A failure while caching leaves the transcription result untouched."""
     fake = FakeWrappedSTT()
-    wrapper, _entry = await setup_integration(hass, fake)
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
 
     store = hass.data[DOMAIN]
 

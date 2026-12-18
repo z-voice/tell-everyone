@@ -8,9 +8,11 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.selector import BooleanSelector
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.z_voice_tell_everyone.const import (
+    CONF_CACHE_ALL_VOICE,
     CONF_DINNER_BELL_MEDIA_ID,
     CONF_FALLBACK_TRIM_MS,
     CONF_MAX_TRIM_MS,
@@ -96,6 +98,7 @@ async def test_options_flow_saves_values(hass: HomeAssistant) -> None:
     assert result["step_id"] == "init"
 
     user_input: dict[str, Any] = {
+        CONF_CACHE_ALL_VOICE: True,
         CONF_TTL_SECONDS: 120,
         CONF_MIN_TRIM_MS: 400,
         CONF_MAX_TRIM_MS: 1600,
@@ -111,3 +114,38 @@ async def test_options_flow_saves_values(hass: HomeAssistant) -> None:
     entry = hass.config_entries.async_get_entry(entry.entry_id)
     assert entry is not None
     assert dict(entry.options) == user_input
+    assert entry.options[CONF_CACHE_ALL_VOICE] is True
+
+
+async def test_options_flow_cache_all_voice_is_first_and_defaults_off(
+    hass: HomeAssistant,
+) -> None:
+    """The cache-all-voice boolean is first in the form, defaults to off, and shows saved values."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_STT_ENTITY_ID: "stt.fake"},
+        unique_id="stt.fake",
+        title="Fake STT (Tell Everyone)",
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    schema = result["data_schema"].schema
+    assert list(schema)[0] == CONF_CACHE_ALL_VOICE
+    assert isinstance(schema[CONF_CACHE_ALL_VOICE], BooleanSelector)
+    marker = next(key for key in schema if key == CONF_CACHE_ALL_VOICE)
+    assert marker.default() is False
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_CACHE_ALL_VOICE: True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = hass.config_entries.async_get_entry(entry.entry_id)
+    assert entry is not None
+    assert entry.options[CONF_CACHE_ALL_VOICE] is True
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    schema = result["data_schema"].schema
+    marker = next(key for key in schema if key == CONF_CACHE_ALL_VOICE)
+    assert marker.default() is True

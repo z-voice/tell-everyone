@@ -15,6 +15,7 @@ from homeassistant.const import ATTR_FRIENDLY_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -24,6 +25,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_CACHE_ALL_VOICE,
     CONF_DINNER_BELL_MEDIA_ID,
     CONF_FALLBACK_TRIM_MS,
     CONF_MAX_TRIM_MS,
@@ -136,6 +138,13 @@ class ZVoiceTellEveryoneOptionsFlow(OptionsFlow):
             step_id="init",
             data_schema=probatio.Schema(
                 {
+                    probatio.Optional(
+                        CONF_CACHE_ALL_VOICE,
+                        default=current.get(
+                            CONF_CACHE_ALL_VOICE,
+                            DEFAULT_OPTIONS[CONF_CACHE_ALL_VOICE],
+                        ),
+                    ): BooleanSelector(),
                     probatio.Optional(
                         CONF_TTL_SECONDS,
                         default=current.get(CONF_TTL_SECONDS, DEFAULT_OPTIONS[CONF_TTL_SECONDS]),

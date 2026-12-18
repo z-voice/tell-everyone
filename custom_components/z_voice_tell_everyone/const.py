@@ -7,6 +7,7 @@ import re
 DOMAIN = "z_voice_tell_everyone"
 
 CONF_STT_ENTITY_ID = "stt_entity_id"
+CONF_CACHE_ALL_VOICE = "cache_all_voice"
 
 CONF_TTL_SECONDS = "ttl_seconds"
 CONF_MIN_TRIM_MS = "min_trim_ms"
@@ -18,6 +19,7 @@ CONF_TRIANGLE_DURATION_MS = "triangle_duration_ms"
 CONF_TRIANGLE_VOLUME = "triangle_volume"
 CONF_DINNER_BELL_MEDIA_ID = "dinner_bell_media_id"
 
+DEFAULT_CACHE_ALL_VOICE = False
 DEFAULT_TTL_SECONDS = 300
 DEFAULT_MIN_TRIM_MS = 450
 DEFAULT_MAX_TRIM_MS = 2500
@@ -28,7 +30,8 @@ DEFAULT_TRIANGLE_DURATION_MS = 2300
 DEFAULT_TRIANGLE_VOLUME = 75
 DEFAULT_DINNER_BELL_MEDIA_ID = ""
 
-DEFAULT_OPTIONS: dict[str, int | float | str] = {
+DEFAULT_OPTIONS: dict[str, int | float | str | bool] = {
+    CONF_CACHE_ALL_VOICE: DEFAULT_CACHE_ALL_VOICE,
     CONF_TTL_SECONDS: DEFAULT_TTL_SECONDS,
     CONF_MIN_TRIM_MS: DEFAULT_MIN_TRIM_MS,
     CONF_MAX_TRIM_MS: DEFAULT_MAX_TRIM_MS,

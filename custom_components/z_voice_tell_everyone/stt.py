@@ -30,8 +30,10 @@ from . import audio
 from .clips import ClipStore
 from .const import (
     ANNOUNCE_RE,
+    CONF_CACHE_ALL_VOICE,
     CONF_STT_ENTITY_ID,
     CONF_TTL_SECONDS,
+    DEFAULT_OPTIONS,
     DEFAULT_TTL_SECONDS,
     DOMAIN,
 )
@@ -161,6 +163,10 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             or metadata.codec != AudioCodecs.PCM
             or not captured
         ):
+            return
+
+        options = {**DEFAULT_OPTIONS, **self._entry.options}
+        if not options[CONF_CACHE_ALL_VOICE] and ANNOUNCE_RE.search(result.text) is None:
             return
 
         rate = int(metadata.sample_rate)
