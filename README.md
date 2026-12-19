@@ -49,6 +49,10 @@ AI agent that has "Prefer handling commands locally" turned on.
 
 The wake phrase is trimmed off the front of the recording, so people hear only your message.
 
+Or say the phrase on its own (*"Tell everyone"*, *"Make an announcement"*). The satellite asks
+*"What's the announcement?"* and keeps listening; your answer is the announcement. Say *"never
+mind"* or *"cancel"* to stop.
+
 **Repeat the last announcement, only on the satellite you asked**
 
 - *repeat*, *repeat that*, *say that again*, *can you repeat that*
@@ -140,6 +144,8 @@ sequence:
 
 - If two people talk to two different satellites at the same moment with identical words, the
   wrong recording can be matched. Very unlikely at home.
+- After *"What's the announcement?"*, the next thing said to any satellite within 15 seconds is
+  taken as the announcement, because speech-to-text cannot tell which satellite is speaking.
 - Only a real Home Assistant with real satellites proves the audio path; the test suite covers the
   logic.
 

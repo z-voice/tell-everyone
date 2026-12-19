@@ -431,6 +431,47 @@ async def test_triggers_unregister_when_last_entry_unloads(
     assert calls == []
 
 
+async def test_bare_tell_everyone_asks_for_the_announcement(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A bare announce prefix asks a follow-up question and marks pending."""
+    await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    assert store.has_pending_announce() is False
+
+    result = await triggers_converse(hass, "tell everyone")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "What's the announcement?"
+    assert _speech(result).endswith("?")
+    assert store.has_pending_announce() is True
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "text", ["announce to everyone", "broadcast to everyone", "tell everyone that"]
+)
+async def test_bare_phrase_that_fits_announce_template_still_asks(
+    hass: HomeAssistant, sleeps: list[float], text: str
+) -> None:
+    """Bare phrases that also fit "<stem> {message}" ask instead of failing."""
+    await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    result = await triggers_converse(hass, text)
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "What's the announcement?"
+    assert store.has_pending_announce() is True
+    assert calls == []
+
+
 async def triggers_converse(
     hass: HomeAssistant,
     text: str,

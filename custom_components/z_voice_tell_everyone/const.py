@@ -29,6 +29,7 @@ DEFAULT_TRIANGLE_BASE_FREQ = 2150.0
 DEFAULT_TRIANGLE_DURATION_MS = 2300
 DEFAULT_TRIANGLE_VOLUME = 75
 DEFAULT_DINNER_BELL_MEDIA_ID = ""
+PENDING_ANNOUNCE_SECONDS = 15
 
 DEFAULT_OPTIONS: dict[str, int | float | str | bool] = {
     CONF_CACHE_ALL_VOICE: DEFAULT_CACHE_ALL_VOICE,
@@ -59,6 +60,10 @@ ANNOUNCE_PREFIX_STEMS: tuple[tuple[str, bool], ...] = (
 ANNOUNCE_PREFIXES: tuple[str, ...] = tuple(
     f"{stem}{suffix}" for stem, _optional_that in ANNOUNCE_PREFIX_STEMS for suffix in ("", " that")
 )
+
+ANNOUNCE_BARE_SENTENCES: list[str] = [stem for stem, _optional_that in ANNOUNCE_PREFIX_STEMS]
+# Trigger templates for a bare stem, with the optional "that" ANNOUNCE_BARE_RE also accepts.
+ANNOUNCE_BARE_TEMPLATES: list[str] = [f"{stem} [that]" for stem in ANNOUNCE_BARE_SENTENCES]
 
 
 def _announce_sentences() -> list[str]:
@@ -117,6 +122,17 @@ _ANNOUNCE_PREFIX_PATTERN = "|".join(
 # punctuation); word characters and apostrophes are not boundaries, so
 # "announcements" and possessive "everybody's" do not count as prefixes.
 ANNOUNCE_RE = re.compile(rf"(?i)^\s*,?\s*(?:{_ANNOUNCE_PREFIX_PATTERN})(?:[\s,;:.!?]+|$)")
+
+_ANNOUNCE_BARE_PATTERN = "|".join(
+    _phrase_pattern(stem) for stem in sorted(ANNOUNCE_BARE_SENTENCES, key=len, reverse=True)
+)
+ANNOUNCE_BARE_RE = re.compile(rf"(?i)^\s*(?:{_ANNOUNCE_BARE_PATTERN})(?:\s+that)?[\s.,;:!?]*$")
+
+_CANCEL_PHRASES = ("cancel", "never mind", "nevermind", "stop", "forget it", "nothing")
+_CANCEL_PATTERN = "|".join(
+    _phrase_pattern(phrase) for phrase in sorted(_CANCEL_PHRASES, key=len, reverse=True)
+)
+CANCEL_RE = re.compile(rf"(?i)^\s*(?:{_CANCEL_PATTERN})[\s.,;:!?]*$")
 
 _REPEAT_PATTERN = "|".join(
     _phrase_pattern(phrase)

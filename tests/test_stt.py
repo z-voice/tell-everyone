@@ -17,17 +17,22 @@ from homeassistant.components.stt import (
     SpeechResultState,
     SpeechToTextEntity,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_mock_service,
+)
 
-from custom_components.z_voice_tell_everyone import audio
+from custom_components.z_voice_tell_everyone import audio, clips
+from custom_components.z_voice_tell_everyone import triggers as triggers_module
 from custom_components.z_voice_tell_everyone.const import (
     ANNOUNCE_RE,
     CONF_CACHE_ALL_VOICE,
     CONF_STT_ENTITY_ID,
     DEFAULT_OPTIONS,
     DOMAIN,
+    PENDING_ANNOUNCE_SECONDS,
 )
 from custom_components.z_voice_tell_everyone.stt import TellEveryoneSTTEntity
 
@@ -272,3 +277,196 @@ async def test_wrapper_unavailable_when_wrapped_missing(
         make_metadata(), collect_chunks([b"\x01\x02"])
     )
     assert result.result is SpeechResultState.ERROR
+
+
+async def test_bare_announce_prefix_is_never_stored(hass: HomeAssistant) -> None:
+    """A bare announce prefix does not become a stored clip, even with cache-all on."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    fake.result = SpeechResult("tell everyone", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result is fake.result
+    assert store.active() == []
+    assert store.has_pending_announce() is True
+
+
+async def test_pending_followup_rewrites_and_stores_announcement(
+    hass: HomeAssistant,
+) -> None:
+    """A follow-up message is rewritten as an announcement and stored untrimmed."""
+    assert DEFAULT_OPTIONS[CONF_CACHE_ALL_VOICE] is False
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02" * 32])
+    )
+
+    assert result is not fake.result
+    assert result.text == "tell everyone dinner is ready"
+    assert result.result is SpeechResultState.SUCCESS
+    assert store.has_pending_announce() is False
+
+    clips_list = store.active()
+    assert len(clips_list) == 1
+    clip = clips_list[0]
+    assert clip.text == "tell everyone dinner is ready"
+    assert clip.trim_offset == 0
+    assert clip.is_announce is True
+    assert clip.has_food is True
+
+
+async def test_pending_is_consumed_by_one_utterance(hass: HomeAssistant) -> None:
+    """The pending flag only rewrites the first follow-up utterance."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
+    await wrapper.async_process_audio_stream(make_metadata(), collect_chunks([b"\x01\x02"]))
+
+    fake.result = SpeechResult("turn on the kitchen light", SpeechResultState.SUCCESS)
+    second = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x03\x04"])
+    )
+    assert second is fake.result
+    assert second.text == "turn on the kitchen light"
+    assert [clip.text for clip in store.active()] == ["tell everyone dinner is ready"]
+
+
+async def test_expired_pending_announcement_does_not_rewrite(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A follow-up after the pending window is left unchanged."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    now = [1000.0]
+    monkeypatch.setattr(clips.time, "monotonic", lambda: now[0])
+
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+    now[0] += PENDING_ANNOUNCE_SECONDS + 1
+    fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result is fake.result
+    assert result.text == "dinner is ready"
+    assert store.active() == []
+    assert store.has_pending_announce() is False
+
+
+async def test_never_mind_during_pending_is_not_rewritten_or_stored(
+    hass: HomeAssistant,
+) -> None:
+    """A cancel phrase consumes pending and is neither rewritten nor stored."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    fake.result = SpeechResult("never mind", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result is fake.result
+    assert result.text == "never mind"
+    assert store.active() == []
+    assert store.has_pending_announce() is False
+
+
+async def test_pending_followup_with_prefix_takes_normal_path(hass: HomeAssistant) -> None:
+    """A follow-up that repeats the announce prefix is left on the normal path."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    text = "tell everyone the meeting starts now"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02" * 32])
+    )
+
+    assert result is fake.result
+    assert result.text == text
+    assert store.has_pending_announce() is False
+    clips_list = store.active()
+    assert [clip.text for clip in clips_list] == [text]
+    assert clips_list[0].is_announce is True
+
+
+async def test_pending_followup_stored_with_cache_all_voice_off(hass: HomeAssistant) -> None:
+    """The follow-up announcement is stored even when cache-all voice is off."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: False})
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    fake.result = SpeechResult("the bus is late", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result.text == "tell everyone the bus is late"
+    clips_list = store.active()
+    assert [clip.text for clip in clips_list] == ["tell everyone the bus is late"]
+    assert clips_list[0].is_announce is True
+    assert clips_list[0].has_food is False
+
+
+async def test_pending_followup_plays_through_announce_trigger(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rewritten follow-up is found and played by the announce trigger."""
+    from homeassistant.components.conversation import async_converse
+
+    base_url = "http://192.168.1.10:8123"
+    hass.config.internal_url = base_url
+
+    async def _sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(triggers_module.asyncio, "sleep", _sleep)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    hass.states.async_set("assist_satellite.kitchen", "idle", {"supported_features": 1})
+
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+
+    ask = await async_converse(hass, "tell everyone", None, Context(), language="en")
+    speech = ask.response.speech.get("plain", {}).get("speech", "")
+    assert speech == "What's the announcement?"
+    assert store.has_pending_announce() is True
+
+    fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
+    stt_result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02" * 32])
+    )
+    assert stt_result.text == "tell everyone dinner is ready"
+    clip = store.active()[0]
+    assert clip.trim_offset == 0
+    assert clip.is_announce is True
+    assert clip.has_food is True
+
+    played = await async_converse(hass, stt_result.text, None, Context(), language="en")
+    await hass.async_block_till_done()
+
+    assert played.response.speech.get("plain", {}).get("speech", "") == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["media_id"] == (
+        f"{base_url}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
+    )

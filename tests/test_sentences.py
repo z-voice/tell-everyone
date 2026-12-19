@@ -5,8 +5,12 @@ from __future__ import annotations
 import pytest
 
 from custom_components.z_voice_tell_everyone.const import (
+    ANNOUNCE_BARE_RE,
+    ANNOUNCE_BARE_SENTENCES,
+    ANNOUNCE_PREFIX_STEMS,
     ANNOUNCE_RE,
     ANNOUNCE_SENTENCES,
+    CANCEL_RE,
     REPEAT_RE,
     REPEAT_SENTENCES,
     expand_sentence_template,
@@ -93,3 +97,62 @@ def test_non_announce_phrases_are_not_matched(text: str) -> None:
 def test_announce_separators_and_case_are_accepted(text: str) -> None:
     """Leading comma/space, separators after the prefix, and case are accepted."""
     assert ANNOUNCE_RE.search(text)
+
+
+def test_announce_bare_sentences_cover_each_stem() -> None:
+    """The bare trigger sentences contain exactly one entry per prefix stem."""
+    assert set(ANNOUNCE_BARE_SENTENCES) == {stem for stem, _optional_that in ANNOUNCE_PREFIX_STEMS}
+
+
+@pytest.mark.parametrize("stem", ANNOUNCE_BARE_SENTENCES)
+def test_every_bare_stem_matches_bare_re(stem: str) -> None:
+    """A stem alone, optionally with 'that' and punctuation, is a bare announce."""
+    for text in (
+        stem,
+        f"  {stem}  ",
+        f"{stem}.",
+        f"{stem}!",
+        f"{stem.upper()} that",
+        f"{stem} THAT?",
+    ):
+        assert ANNOUNCE_BARE_RE.search(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tell everyone dinner is ready",
+        "announce that dinner is ready",
+        "broadcast to everyone that we are leaving",
+        "announcements are boring",
+        "turn on the kitchen light",
+    ],
+)
+def test_bare_re_rejects_announcements_with_a_message(text: str) -> None:
+    """A bare prefix with a message is not a bare announce."""
+    assert ANNOUNCE_BARE_RE.search(text) is None
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["cancel", "never mind", "nevermind", "stop", "forget it", "nothing"],
+)
+def test_cancel_re_matches_cancel_phrases(phrase: str) -> None:
+    """Each cancel phrase matches case-insensitively with surrounding punctuation."""
+    for text in (phrase, f" {phrase} ", f"{phrase}!", phrase.upper()):
+        assert CANCEL_RE.search(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cancel that",
+        "please stop",
+        "nothing much",
+        "never mind the rest",
+        "tell everyone stop",
+    ],
+)
+def test_cancel_re_rejects_longer_utterances(text: str) -> None:
+    """Cancel phrases only match when they are the whole utterance."""
+    assert CANCEL_RE.search(text) is None

@@ -11,9 +11,12 @@ from homeassistant.helpers import entity_registry as er
 
 from .clips import Clip, ClipStore
 from .const import (
+    ANNOUNCE_BARE_RE,
+    ANNOUNCE_BARE_TEMPLATES,
     ANNOUNCE_SENTENCES,
     CONF_DINNER_BELL_MEDIA_ID,
     DOMAIN,
+    PENDING_ANNOUNCE_SECONDS,
     REPEAT_SENTENCES,
 )
 from .http import clip_options, clip_url
@@ -33,12 +36,22 @@ DINNER_BELL_DELAY_S = 2.0
 REPLY_ANNOUNCE = "Telling everyone."
 REPLY_NO_RECORDING = "Sorry, I didn't get a recording of that."
 REPLY_NOTHING_TO_REPEAT = "There's nothing to repeat."
+REPLY_ASK_ANNOUNCEMENT = "What's the announcement?"
 
 
 def _store(hass: HomeAssistant) -> ClipStore | None:
     """Return the integration's clip store, if it has been created."""
     store = hass.data.get(DOMAIN)
     return store if isinstance(store, ClipStore) else None
+
+
+def _get_or_create_store(hass: HomeAssistant) -> ClipStore:
+    """Return the integration's clip store, creating one if needed."""
+    store = _store(hass)
+    if store is None:
+        store = ClipStore()
+        hass.data[DOMAIN] = store
+    return store
 
 
 def _supports_announce(state: State | None) -> bool:
@@ -141,8 +154,14 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
     """Register the announce and repeat conversation triggers."""
     manager = get_agent_manager(hass)
 
-    async def announce_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
+    async def announce_callback(
+        user_input: ConversationInput, result: RecognizeResult
+    ) -> str | None:
         """Play back the recording matching the spoken announcement."""
+        if ANNOUNCE_BARE_RE.search(user_input.text):
+            # "announce to everyone" also fits "announce {message}"; let the bare
+            # trigger answer (the default agent skips None responses).
+            return None
         store = _store(hass)
         clip = store.find_recent_by_text(user_input.text) if store is not None else None
         if clip is None:
@@ -165,13 +184,23 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
         # assist_pipeline skips TTS when tts_input.strip() is empty, so "" is silent.
         return ""
 
+    async def announce_bare_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
+        """Ask for the announcement message and wait briefly for the follow-up."""
+        store = _get_or_create_store(hass)
+        store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+        return REPLY_ASK_ANNOUNCEMENT
+
     unregister_announce = manager.register_trigger(ANNOUNCE_SENTENCES, announce_callback)
     unregister_repeat = manager.register_trigger(REPEAT_SENTENCES, repeat_callback)
+    unregister_announce_bare = manager.register_trigger(
+        ANNOUNCE_BARE_TEMPLATES, announce_bare_callback
+    )
 
     @callback
     def unregister() -> None:
-        """Unregister both conversation triggers."""
+        """Unregister all conversation triggers."""
         unregister_announce()
         unregister_repeat()
+        unregister_announce_bare()
 
     return unregister

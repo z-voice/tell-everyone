@@ -29,7 +29,9 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import audio
 from .clips import ClipStore
 from .const import (
+    ANNOUNCE_BARE_RE,
     ANNOUNCE_RE,
+    CANCEL_RE,
     CONF_CACHE_ALL_VOICE,
     CONF_STT_ENTITY_ID,
     CONF_TTL_SECONDS,
@@ -143,10 +145,44 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         result = await wrapped.async_process_audio_stream(metadata, _tee())
 
         try:
-            self._cache_result(metadata, result, captured)
+            result = self._process_result(metadata, result, captured)
         except Exception:
             _LOGGER.exception("Failed to cache utterance for %s", self._wrapped_entity_id)
 
+        return result
+
+    def _store(self) -> ClipStore:
+        """Return the integration's clip store, creating one if needed."""
+        store = self.hass.data.get(DOMAIN)
+        if store is None:
+            store = ClipStore()
+            self.hass.data[DOMAIN] = store
+        return store
+
+    def _process_result(
+        self,
+        metadata: SpeechMetadata,
+        result: SpeechResult,
+        captured: bytearray,
+    ) -> SpeechResult:
+        """Handle pending announcement follow-ups, then cache the utterance."""
+        if result.result != SpeechResultState.SUCCESS or not result.text or not result.text.strip():
+            return result
+
+        text = result.text
+        if ANNOUNCE_BARE_RE.search(text):
+            return result
+
+        store = self.hass.data.get(DOMAIN)
+        if isinstance(store, ClipStore) and store.take_pending_announce():
+            if CANCEL_RE.search(text):
+                return result
+            if ANNOUNCE_RE.search(text) is None:
+                rewritten = SpeechResult(f"tell everyone {text}", result.result)
+                self._cache_result(metadata, rewritten, captured, trim_prefix=False)
+                return rewritten
+
+        self._cache_result(metadata, result, captured)
         return result
 
     def _cache_result(
@@ -154,6 +190,8 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         metadata: SpeechMetadata,
         result: SpeechResult,
         captured: bytearray,
+        *,
+        trim_prefix: bool = True,
     ) -> None:
         """Store the captured utterance if it is cacheable."""
         if (
@@ -176,7 +214,7 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
 
         trim_offset = 0
         match = ANNOUNCE_RE.match(result.text)
-        if match is not None:
+        if trim_prefix and match is not None:
             trim_offset = audio.find_prefix_end(
                 pcm,
                 rate,
@@ -190,12 +228,7 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         if not pcm:
             return
 
-        store = self.hass.data.get(DOMAIN)
-        if store is None:
-            store = ClipStore()
-            self.hass.data[DOMAIN] = store
-
-        store.add(
+        self._store().add(
             entry_id=self._entry.entry_id,
             text=result.text,
             pcm=pcm,

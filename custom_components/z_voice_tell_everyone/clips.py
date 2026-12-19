@@ -43,6 +43,7 @@ class ClipStore:
         """Initialize an empty clip store."""
         self._clips: dict[str, Clip] = {}
         self._default_ttl_seconds = float(ttl_seconds)
+        self._pending_announce_expires: float | None = None
 
     def add(
         self,
@@ -114,6 +115,23 @@ class ClipStore:
             if clip.is_announce:
                 return clip
         return None
+
+    def start_pending_announce(self, seconds: float) -> None:
+        """Mark that the next utterance is an announcement message for a while."""
+        self._pending_announce_expires = time.monotonic() + float(seconds)
+
+    def take_pending_announce(self) -> bool:
+        """Consume and return whether an announcement follow-up is pending."""
+        deadline = self._pending_announce_expires
+        self._pending_announce_expires = None
+        if deadline is None:
+            return False
+        return deadline > time.monotonic()
+
+    def has_pending_announce(self) -> bool:
+        """Return whether an unexpired announcement follow-up is pending."""
+        deadline = self._pending_announce_expires
+        return deadline is not None and deadline > time.monotonic()
 
     def purge_expired(self) -> int:
         """Remove expired clips and return the number removed."""

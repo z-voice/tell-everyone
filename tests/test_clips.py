@@ -130,3 +130,24 @@ def test_latest_announce(clock: FakeClock) -> None:
 
     clock.now += 301
     assert store.latest_announce() is None
+
+
+def test_pending_announce_state_is_consumed_and_expires(clock: FakeClock) -> None:
+    """Pending announcements are visible until taken, then cleared."""
+    store = ClipStore()
+    assert store.has_pending_announce() is False
+    assert store.take_pending_announce() is False
+
+    store.start_pending_announce(15)
+    assert store.has_pending_announce() is True
+    clock.now += 10
+    assert store.has_pending_announce() is True
+    assert store.take_pending_announce() is True
+    assert store.has_pending_announce() is False
+    assert store.take_pending_announce() is False
+
+    store.start_pending_announce(15)
+    clock.now += 15
+    assert store.has_pending_announce() is False
+    assert store.take_pending_announce() is False
+    assert store.has_pending_announce() is False
