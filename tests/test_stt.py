@@ -17,7 +17,7 @@ from homeassistant.components.stt import (
     SpeechResultState,
     SpeechToTextEntity,
 )
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, HomeAssistant, SupportsResponse
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -430,7 +430,7 @@ async def test_pending_followup_stored_with_cache_all_voice_off(hass: HomeAssist
 async def test_pending_followup_plays_through_announce_trigger(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The rewritten follow-up is found and played by the announce trigger."""
+    """The follow-up goes through the STT wrapper and ask_question plays the clip."""
     from homeassistant.components.conversation import async_converse
 
     base_url = "http://192.168.1.10:8123"
@@ -441,7 +441,6 @@ async def test_pending_followup_plays_through_announce_trigger(
 
     monkeypatch.setattr(triggers_module.asyncio, "sleep", _sleep)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
     hass.states.async_set(
         "assist_satellite.kitchen",
         "idle",
@@ -451,6 +450,24 @@ async def test_pending_followup_plays_through_announce_trigger(
     fake = FakeWrappedSTT()
     wrapper, _entry = await setup_integration(hass, fake)
     store = hass.data[DOMAIN]
+    question_calls = []
+
+    async def _ask_question(call):
+        question_calls.append(call)
+        assert store.has_pending_announce() is True
+        fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
+        stt_result = await wrapper.async_process_audio_stream(
+            make_metadata(), collect_chunks([b"\x01\x02" * 32])
+        )
+        assert stt_result.text == "tell everyone dinner is ready"
+        return {"id": None, "sentence": stt_result.text}
+
+    hass.services.async_register(
+        "assist_satellite",
+        "ask_question",
+        _ask_question,
+        supports_response=SupportsResponse.ONLY,
+    )
 
     ask = await async_converse(
         hass,
@@ -463,25 +480,17 @@ async def test_pending_followup_plays_through_announce_trigger(
     speech = ask.response.speech.get("plain", {}).get("speech", "")
     assert speech == ""
     await hass.async_block_till_done()
-    assert len(conversations) == 1
-    assert conversations[0].data["start_message"] == "What's the announcement?"
-    assert store.has_pending_announce() is True
-
-    fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
-    stt_result = await wrapper.async_process_audio_stream(
-        make_metadata(), collect_chunks([b"\x01\x02" * 32])
-    )
-    assert stt_result.text == "tell everyone dinner is ready"
+    assert len(question_calls) == 1
+    assert question_calls[0].data["question"] == "What's the announcement?"
+    assert store.has_pending_announce() is False
     clip = store.active()[0]
+    assert clip.text == "tell everyone dinner is ready"
     assert clip.trim_offset == 0
     assert clip.is_announce is True
     assert clip.has_food is True
 
-    played = await async_converse(hass, stt_result.text, None, Context(), language="en")
-    await hass.async_block_till_done()
-
-    assert played.response.speech.get("plain", {}).get("speech", "") == "Telling everyone."
     assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
     assert calls[0].data["media_id"] == (
         f"{base_url}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
     )

@@ -6,7 +6,8 @@ import logging
 from typing import Any
 
 import pytest
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, HomeAssistant, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.network import NoURLAvailableError
@@ -441,10 +442,16 @@ async def test_triggers_unregister_when_last_entry_unloads(
 async def test_bare_tell_everyone_asks_for_the_announcement(
     hass: HomeAssistant, sleeps: list[float]
 ) -> None:
-    """A bare announce prefix starts a conversation to ask for the follow-up."""
+    """A bare announce prefix asks the satellite for the follow-up."""
     await _setup_entry(hass)
     announces = async_mock_service(hass, "assist_satellite", "announce")
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "tell everyone dinner is ready"},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
@@ -458,12 +465,12 @@ async def test_bare_tell_everyone_asks_for_the_announcement(
     await hass.async_block_till_done()
 
     assert _speech(result) == ""
-    assert store.has_pending_announce() is True
+    assert store.has_pending_announce() is False
     assert announces == []
-    assert len(conversations) == 1
-    assert conversations[0].data["entity_id"] == ["assist_satellite.kitchen"]
-    assert conversations[0].data["start_message"] == "What's the announcement?"
-    assert conversations[0].data["preannounce"] is False
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == "assist_satellite.kitchen"
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert questions[0].data["preannounce"] is False
     assert [delay for delay in sleeps if delay] == []
 
 
@@ -472,7 +479,13 @@ async def test_bare_announce_without_start_conversation_feature_returns_hint(
 ) -> None:
     """A satellite without START_CONVERSATION gets the usage hint."""
     await _setup_entry(hass)
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(hass, "assist_satellite.kitchen", features=ANNOUNCE_FEATURE)
     store = hass.data[DOMAIN]
     assert isinstance(store, ClipStore)
@@ -482,7 +495,7 @@ async def test_bare_announce_without_start_conversation_feature_returns_hint(
 
     assert _speech(result) == "Say tell everyone, then your message."
     assert store.has_pending_announce() is False
-    assert conversations == []
+    assert questions == []
 
 
 async def test_bare_announce_without_asking_satellite_returns_hint(
@@ -490,7 +503,13 @@ async def test_bare_announce_without_asking_satellite_returns_hint(
 ) -> None:
     """Typed input with no asking satellite gets the usage hint, not another one."""
     await _setup_entry(hass)
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
@@ -504,7 +523,7 @@ async def test_bare_announce_without_asking_satellite_returns_hint(
 
     assert _speech(result) == "Say tell everyone, then your message."
     assert store.has_pending_announce() is False
-    assert conversations == []
+    assert questions == []
 
 
 async def test_bare_announce_waits_until_satellite_is_idle(
@@ -512,9 +531,15 @@ async def test_bare_announce_waits_until_satellite_is_idle(
     sleeps: list[float],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The start_conversation call waits for a busy satellite to become idle."""
+    """The ask_question call waits for a busy satellite to become idle."""
     await _setup_entry(hass)
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
@@ -530,7 +555,7 @@ async def test_bare_announce_waits_until_satellite_is_idle(
     async def _sleep(delay: float) -> None:
         sleeps.append(delay)
         if delay:
-            calls_before_idle.append(len(conversations))
+            calls_before_idle.append(len(questions))
             hass.states.async_set(
                 "assist_satellite.kitchen",
                 "idle",
@@ -545,18 +570,24 @@ async def test_bare_announce_waits_until_satellite_is_idle(
     assert _speech(result) == ""
     assert calls_before_idle == [0]
     assert [delay for delay in sleeps if delay] == [0.1]
-    assert len(conversations) == 1
-    assert conversations[0].data["entity_id"] == ["assist_satellite.kitchen"]
-    assert conversations[0].data["start_message"] == "What's the announcement?"
-    assert conversations[0].data["preannounce"] is False
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == "assist_satellite.kitchen"
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert questions[0].data["preannounce"] is False
 
 
-async def test_bare_announce_starts_conversation_after_idle_timeout(
+async def test_bare_announce_asks_question_after_idle_timeout(
     hass: HomeAssistant, sleeps: list[float]
 ) -> None:
     """A satellite that never turns idle is called anyway after five seconds."""
     await _setup_entry(hass)
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
@@ -573,8 +604,10 @@ async def test_bare_announce_starts_conversation_after_idle_timeout(
 
     assert _speech(result) == ""
     assert [delay for delay in sleeps if delay] == [0.1] * 50
-    assert len(conversations) == 1
-    assert conversations[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == "assist_satellite.kitchen"
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert questions[0].data["preannounce"] is False
 
 
 async def test_bare_announce_uses_device_registry_when_satellite_id_missing(
@@ -582,7 +615,13 @@ async def test_bare_announce_uses_device_registry_when_satellite_id_missing(
 ) -> None:
     """A device id resolves the asking satellite without falling back."""
     entry = await _setup_entry(hass)
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
@@ -611,25 +650,184 @@ async def test_bare_announce_uses_device_registry_when_satellite_id_missing(
     await hass.async_block_till_done()
 
     assert _speech(result) == ""
-    assert store.has_pending_announce() is True
-    assert len(conversations) == 1
-    assert conversations[0].data["entity_id"] == [porch.entity_id]
-    assert conversations[0].data["start_message"] == "What's the announcement?"
-    assert conversations[0].data["preannounce"] is False
+    assert store.has_pending_announce() is False
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == porch.entity_id
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert questions[0].data["preannounce"] is False
 
 
-async def test_bare_announce_logs_warning_when_start_conversation_fails(
-    hass: HomeAssistant,
-    sleeps: list[float],
-    caplog: pytest.LogCaptureFixture,
+async def test_bare_announce_plays_matching_clip_after_ask_question(
+    hass: HomeAssistant, sleeps: list[float]
 ) -> None:
-    """A failed start_conversation call logs a warning instead of raising."""
-    await _setup_entry(hass)
+    """A matching clip from the ask_question answer plays on every announce satellite."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "tell everyone dinner is ready"},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
         features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
     )
+    _add_satellite(hass, "assist_satellite.living", features=ANNOUNCE_FEATURE)
+    _add_satellite(
+        hass,
+        "assist_satellite.porch",
+        features=START_CONVERSATION_FEATURE,
+    )
+    clip = _add_clip(hass, entry, "tell everyone dinner is ready")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    result = await triggers_converse(hass, "tell everyone", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(questions) == 1
+    assert store.has_pending_announce() is False
+    assert len(announces) == 1
+    assert set(announces[0].data["entity_id"]) == {
+        "assist_satellite.kitchen",
+        "assist_satellite.living",
+    }
+    assert announces[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
+    )
+    assert announces[0].data["preannounce"] is False
+    assert [delay for delay in sleeps if delay] == []
+
+
+async def test_bare_announce_never_mind_plays_nothing(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A cancel phrase from ask_question plays nothing."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "never mind"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "never mind")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    result = await triggers_converse(hass, "tell everyone", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(questions) == 1
+    assert announces == []
+    assert store.has_pending_announce() is False
+
+
+async def test_bare_announce_without_matching_clip_plays_nothing(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """An ask_question answer with no matching clip plays nothing."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "tell everyone the bus is late"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    result = await triggers_converse(hass, "tell everyone", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(questions) == 1
+    assert announces == []
+    assert store.has_pending_announce() is False
+
+
+async def test_bare_announce_ask_question_failure_plays_nothing_and_clears_pending(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed ask_question call plays nothing and clears the pending window."""
+    await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    question_calls: list[Any] = []
+
+    async def _fail_ask_question(call):
+        question_calls.append(call)
+        assert store.has_pending_announce() is True
+        raise HomeAssistantError("No answer from question")
+
+    hass.services.async_register(
+        "assist_satellite",
+        "ask_question",
+        _fail_ask_question,
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        result = await triggers_converse(
+            hass, "tell everyone", satellite_id="assist_satellite.kitchen"
+        )
+        await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(question_calls) == 1
+    assert announces == []
+    assert store.has_pending_announce() is False
+    assert "No answer from question on assist_satellite.kitchen" in caplog.text
+
+
+async def test_bare_announce_logs_warning_when_ask_question_fails(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unexpected ask_question failure logs a warning instead of raising."""
+    await _setup_entry(hass)
+    async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        supports_response=SupportsResponse.ONLY,
+        raise_exception=RuntimeError("boom"),
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
 
     with caplog.at_level(logging.WARNING):
         result = await triggers_converse(
@@ -638,7 +836,8 @@ async def test_bare_announce_logs_warning_when_start_conversation_fails(
         await hass.async_block_till_done()
 
     assert _speech(result) == ""
-    assert "Could not start conversation on assist_satellite.kitchen" in caplog.text
+    assert store.has_pending_announce() is False
+    assert "Could not ask question on assist_satellite.kitchen" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -649,7 +848,13 @@ async def test_bare_phrase_that_fits_announce_template_still_asks(
 ) -> None:
     """Bare phrases that also fit "<stem> {message}" ask instead of failing."""
     await _setup_entry(hass)
-    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
     _add_satellite(
         hass,
         "assist_satellite.kitchen",
@@ -662,11 +867,11 @@ async def test_bare_phrase_that_fits_announce_template_still_asks(
     await hass.async_block_till_done()
 
     assert _speech(result) == ""
-    assert store.has_pending_announce() is True
-    assert len(conversations) == 1
-    assert conversations[0].data["entity_id"] == ["assist_satellite.kitchen"]
-    assert conversations[0].data["start_message"] == "What's the announcement?"
-    assert conversations[0].data["preannounce"] is False
+    assert store.has_pending_announce() is False
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == "assist_satellite.kitchen"
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert questions[0].data["preannounce"] is False
 
 
 async def triggers_converse(

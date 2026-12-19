@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.components.conversation.agent_manager import get_agent_manager
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .clips import Clip, ClipStore
@@ -15,6 +16,7 @@ from .const import (
     ANNOUNCE_BARE_RE,
     ANNOUNCE_BARE_TEMPLATES,
     ANNOUNCE_SENTENCES,
+    CANCEL_RE,
     CONF_DINNER_BELL_MEDIA_ID,
     DOMAIN,
     PENDING_ANNOUNCE_SECONDS,
@@ -174,7 +176,7 @@ async def _play_repeat(
     await _play_on_targets(hass, clip, targets)
 
 
-async def _start_conversation_when_idle(hass: HomeAssistant, satellite_id: str) -> None:
+async def _ask_for_announcement(hass: HomeAssistant, satellite_id: str) -> None:
     """Wait for the satellite to be idle, then ask for the announcement."""
     attempts = 0
     while True:
@@ -186,18 +188,43 @@ async def _start_conversation_when_idle(hass: HomeAssistant, satellite_id: str) 
         await asyncio.sleep(IDLE_POLL_INTERVAL_S)
         attempts += 1
     try:
-        await hass.services.async_call(
-            "assist_satellite",
-            "start_conversation",
-            {
-                "entity_id": [satellite_id],
-                "start_message": REPLY_ASK_ANNOUNCEMENT,
-                "preannounce": False,
-            },
-            blocking=False,
-        )
-    except Exception as err:
-        _LOGGER.warning("Could not start conversation on %s: %s", satellite_id, err)
+        try:
+            response = await hass.services.async_call(
+                "assist_satellite",
+                "ask_question",
+                {
+                    "entity_id": satellite_id,
+                    "question": REPLY_ASK_ANNOUNCEMENT,
+                    "preannounce": False,
+                },
+                blocking=True,
+                return_response=True,
+            )
+        except HomeAssistantError as err:
+            _LOGGER.debug("No answer from question on %s: %s", satellite_id, err)
+            return
+        except Exception as err:
+            _LOGGER.warning("Could not ask question on %s: %s", satellite_id, err)
+            return
+    finally:
+        store = _store(hass)
+        if store is not None:
+            store.take_pending_announce()
+
+    sentence = response.get("sentence") if response else None
+    if not isinstance(sentence, str) or not sentence.strip():
+        return
+    if CANCEL_RE.search(sentence):
+        return
+    store = _store(hass)
+    clip = store.find_recent_by_text(sentence) if store is not None else None
+    if clip is None:
+        _LOGGER.debug("No matching clip for answer on %s: %s", satellite_id, sentence)
+        return
+    targets = _all_satellites(hass)
+    if not targets:
+        return
+    await _play_on_targets(hass, clip, targets)
 
 
 @callback
@@ -243,11 +270,11 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
         store = _get_or_create_store(hass)
         store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
         hass.async_create_background_task(
-            _start_conversation_when_idle(hass, satellite_id),
+            _ask_for_announcement(hass, satellite_id),
             name=f"{DOMAIN}_ask_announcement",
         )
         # An explicit "" is the final response and skips TTS (see repeat_callback),
-        # while start_conversation keeps the satellite listening for the message.
+        # while ask_question plays the question and listens for the message.
         return ""
 
     unregister_announce = manager.register_trigger(ANNOUNCE_SENTENCES, announce_callback)
