@@ -1,0 +1,10 @@
+{
+  "include": ["custom_components", "tests"],
+  "exclude": ["**/__pycache__", ".venv", "tools"],
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "basic",
+  "strict": ["custom_components"],
+  "reportMissingTypeStubs": false
+}

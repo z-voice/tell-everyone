@@ -29,7 +29,8 @@ ports). Port its audio logic (trimming, chime, food words) rather than reinventi
 - `hacs.json`, `README.md` — required by the Marketplace at the repo root.
 - `.github/workflows/validate.yaml` — hassfest and the HACS action, as the catalog requires.
 - `scripts/verify.sh` — the check every change must pass.
-- `.venv/` — project Python 3.14 (created with `uv`), gitignored. Never install into system Python.
+- `.venv/` — project Python 3.14 (created with `uv`), gitignored, with `pyright` as a dev-only tool
+  (`uv pip install --python .venv/bin/python pyright`). Never install into system Python.
 
 ## Role split (minimise Claude usage)
 
@@ -56,12 +57,34 @@ cd "$(git rev-parse --show-toplevel)" && opencode run "<task prompt>"
 ## Verification
 
 `scripts/verify.sh` runs: JSON validity and key order of `manifest.json`/`hacs.json`, `ruff check`,
-`ruff format --check`, and `pytest`. It prints `VERIFY: ALL PASS` or `VERIFY: FAILED (<steps>)`.
+`ruff format --check`, `pyright` (strict on `custom_components/`, basic on `tests/`), and `pytest`. It prints `VERIFY: ALL PASS` or `VERIFY: FAILED (<steps>)`.
 hassfest and the HACS action run on GitHub on every push (`.github/workflows/validate.yaml`);
 check them with `gh run list` once the Claude GitHub app or a token covers this repo.
 
 Only a real Home Assistant with real satellites proves the voice path. Say plainly what was only
 unit-tested.
+
+## Typing rules (mandatory)
+
+The same rules as in `AGENTS.md`. Follow them in direct edits, check them when reviewing every
+OpenCode diff, and state them in every OpenCode task prompt.
+
+
+- All Python in `custom_components/` must pass `pyright` in **strict** mode with zero errors or
+  warnings; `tests/` must pass `pyright` in basic mode. `pyrightconfig.json` sets this, and
+  `scripts/verify.sh` runs `.venv/bin/pyright`.
+- Annotate every function parameter and return type, every class attribute, and every module-level
+  variable. Annotate a local variable whenever pyright cannot infer an exact type for it.
+- Never use `Any`, `cast()`, `# type: ignore` or `# pyright: ignore` unless it is strictly
+  unavoidable; then add a comment on the same or previous line saying why (usually: Home
+  Assistant's own type is partially unknown). Use a rule-specific form,
+  `# pyright: ignore[ruleName]`, never a bare one.
+- Type every external data boundary (service call data and responses, config entry options,
+  JSON, HTTP requests, transcripts from the wrapped entity) with Home Assistant's own types and
+  schemas (`probatio`/`cv` schemas, `ServiceResponse`, `HassKey` for `hass.data`,
+  `ConfigEntry[...]` for runtime data) plus `dataclass`/`TypedDict` for our own shapes. Do not
+  use pydantic: Home Assistant does not ship it, and the integration may not add requirements.
+- Before finishing any coding task, run `scripts/verify.sh` and fix every pyright error it reports.
 
 ## Git workflow
 

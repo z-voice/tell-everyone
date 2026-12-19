@@ -52,6 +52,7 @@ EOF
 step "manifest/hacs.json" check_json
 step "ruff check" "$RUFF" check .
 step "ruff format" "$RUFF" format --check .
+step "pyright" "$ROOT/.venv/bin/pyright"
 step "pytest" "$PY" -m pytest -q -p no:cacheprovider tests
 
 if [[ ${#failed[@]} -eq 0 ]]; then

@@ -29,7 +29,7 @@ Read the files you are changing in full and match their style. Read the Home Ass
 
 ## Coding rules
 
-- Async everywhere; no blocking I/O in the event loop. Type hints on public functions.
+- Async everywhere; no blocking I/O in the event loop. Follow the typing rules below.
 - Only libraries Home Assistant already ships. Do not add `requirements` to `manifest.json`.
 - Keep `manifest.json` keys sorted: `domain`, `name`, then alphabetical.
 - Every user-visible string goes through `strings.json` / `translations/en.json`.
@@ -37,6 +37,24 @@ Read the files you are changing in full and match their style. Read the Home Ass
 - Add or update tests for every behaviour you add or change. Tests must not need the network or
   real hardware. Never delete, skip, or weaken existing tests.
 - Do not rename or move files unless the task says so. Do not touch unrelated files.
+
+## Typing rules (mandatory)
+
+- All Python in `custom_components/` must pass `pyright` in **strict** mode with zero errors or
+  warnings; `tests/` must pass `pyright` in basic mode. `pyrightconfig.json` sets this, and
+  `scripts/verify.sh` runs `.venv/bin/pyright`.
+- Annotate every function parameter and return type, every class attribute, and every module-level
+  variable. Annotate a local variable whenever pyright cannot infer an exact type for it.
+- Never use `Any`, `cast()`, `# type: ignore` or `# pyright: ignore` unless it is strictly
+  unavoidable; then add a comment on the same or previous line saying why (usually: Home
+  Assistant's own type is partially unknown). Use a rule-specific form,
+  `# pyright: ignore[ruleName]`, never a bare one.
+- Type every external data boundary (service call data and responses, config entry options,
+  JSON, HTTP requests, transcripts from the wrapped entity) with Home Assistant's own types and
+  schemas (`probatio`/`cv` schemas, `ServiceResponse`, `HassKey` for `hass.data`,
+  `ConfigEntry[...]` for runtime data) plus `dataclass`/`TypedDict` for our own shapes. Do not
+  use pydantic: Home Assistant does not ship it, and the integration may not add requirements.
+- Before finishing any coding task, run `scripts/verify.sh` and fix every pyright error it reports.
 
 ## Git
 
@@ -57,8 +75,8 @@ Before reporting done, run from the repo root:
 scripts/verify.sh
 ```
 
-It checks `manifest.json`/`hacs.json`, runs `ruff check`, `ruff format --check` and `pytest`, and
-prints `VERIFY: ALL PASS` or `VERIFY: FAILED (<steps>)`. Run `.venv/bin/ruff format` before it.
+It checks `manifest.json`/`hacs.json`, runs `ruff check`, `ruff format --check`, `pyright` and
+`pytest`, and prints `VERIFY: ALL PASS` or `VERIFY: FAILED (<steps>)`. Run `.venv/bin/ruff format` before it.
 Do not edit `scripts/verify.sh` to make a check pass; report the failure instead.
 
 ## When you finish

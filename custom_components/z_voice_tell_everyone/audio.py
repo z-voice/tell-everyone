@@ -6,9 +6,10 @@ import math
 import struct
 from collections.abc import Mapping
 from functools import lru_cache
-from typing import Any
+from typing import Any, TypeIs
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .const import (
     CONF_FALLBACK_TRIM_MS,
@@ -22,11 +23,18 @@ from .const import (
 )
 
 
-def _option(options: Mapping[str, Any] | Any | None, key: str, default: Any) -> Any:
+def _is_mapping(value: object) -> TypeIs[Mapping[str, Any]]:
+    """Return whether a value is a mapping."""
+    return isinstance(value, Mapping)
+
+
+# ConfigEntry.options is MappingProxyType[str, Any] in Home Assistant, so the
+# values passed in (and returned by _option) remain Any.
+def _option(options: Mapping[str, Any] | None, key: str, default: Any) -> Any:
     """Return an option from a mapping or an attribute-style object."""
     if options is None:
         return default
-    if isinstance(options, Mapping):
+    if _is_mapping(options):
         return options.get(key, default)
     return getattr(options, key, default)
 
@@ -107,7 +115,7 @@ def detect_smart_offset(
     rate: int,
     width: int,
     channels: int,
-    options: Mapping[str, Any] | Any | None = None,
+    options: Mapping[str, Any] | None = None,
 ) -> int:
     """Return the byte offset to trim an announcement utterance at."""
     rate = int(rate)
@@ -160,7 +168,7 @@ def find_prefix_end(
     channels: int,
     text: str,
     prefix: str,
-    options: Mapping[str, Any] | Any | None = None,
+    options: Mapping[str, Any] | None = None,
 ) -> int:
     """Return the byte offset where an announcement prefix ends."""
     rate = int(rate)
@@ -187,15 +195,17 @@ def find_prefix_end(
         return _fallback()
 
     usable_len = (len(pcm) // frame_align) * frame_align
-    samples = np.frombuffer(pcm[:usable_len], dtype="<i2").astype(np.float64)
+    samples: NDArray[np.float64] = np.frombuffer(pcm[:usable_len], dtype="<i2").astype(np.float64)
     if channels > 1:
         samples = samples.reshape(-1, channels).mean(axis=1)
 
     frame_count = samples.size // frame_samples
     if frame_count == 0:
         return _fallback()
-    frames = samples[: frame_count * frame_samples].reshape(frame_count, frame_samples)
-    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    frames: NDArray[np.float64] = samples[: frame_count * frame_samples].reshape(
+        frame_count, frame_samples
+    )
+    rms: NDArray[np.float64] = np.sqrt(np.mean(frames * frames, axis=1))
 
     noise_floor = float(np.percentile(rms, 20))
     peak = float(np.percentile(rms, 95))

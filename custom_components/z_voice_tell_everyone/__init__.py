@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any
 
 import probatio
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -19,11 +19,14 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_track_time_interval
-from homeassistant.helpers.service import async_register_admin_service
+
+# HA types async_register_admin_service with a partially unknown probatio schema.
+from homeassistant.helpers.service import async_register_admin_service  # pyright: ignore[reportUnknownVariableType]
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util.json import JsonObjectType, JsonValueType
 
 from .clips import ClipStore, normalize_text
-from .const import DOMAIN
+from .const import CLIP_STORE, DOMAIN
 from .http import ClipView, clip_url
 from .triggers import async_register_triggers
 
@@ -34,7 +37,10 @@ _TRIGGERS_UNSUB_KEY = f"{DOMAIN}_triggers_unsub"
 _HTTP_VIEW_KEY = f"{DOMAIN}_http_view"
 SERVICE_GET_CLIPS = "get_clips"
 
-CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+# HA's config_entry_only_config_schema uses bare dict types (partially unknown).
+CONFIG_SCHEMA: Callable[[ConfigType], ConfigType] = cv.config_entry_only_config_schema(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    DOMAIN
+)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -65,7 +71,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
     """Return active clips with their playback URLs, newest first."""
     hass = call.hass
-    store = hass.data.get(DOMAIN)
+    store = hass.data.get(CLIP_STORE)
     now = time.monotonic()
     search_words = [
         word
@@ -74,7 +80,7 @@ async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
     ]
     announcements_only = bool(call.data.get("announcements_only", False))
     limit = call.data.get("limit")
-    clips: list[dict[str, Any]] = []
+    clips: list[JsonValueType] = []
     if isinstance(store, ClipStore):
         for clip in store.active():
             if announcements_only and not clip.is_announce:
@@ -83,19 +89,18 @@ async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
                 text = normalize_text(clip.text)
                 if not all(word in text for word in search_words):
                     continue
-            clips.append(
-                {
-                    "id": clip.id,
-                    "text": clip.text,
-                    "is_announce": clip.is_announce,
-                    "has_food": clip.has_food,
-                    "age_seconds": max(0, int(now - clip.created)),
-                    "created": clip.created_utc.isoformat(),
-                    "url": clip_url(hass, clip),
-                    "fx_url": clip_url(hass, clip, fx=True),
-                    "raw_url": clip_url(hass, clip, raw=True),
-                }
-            )
+            entry: JsonObjectType = {
+                "id": clip.id,
+                "text": clip.text,
+                "is_announce": clip.is_announce,
+                "has_food": clip.has_food,
+                "age_seconds": max(0, int(now - clip.created)),
+                "created": clip.created_utc.isoformat(),
+                "url": clip_url(hass, clip),
+                "fx_url": clip_url(hass, clip, fx=True),
+                "raw_url": clip_url(hass, clip, raw=True),
+            }
+            clips.append(entry)
             if limit is not None and len(clips) >= limit:
                 break
     return {"clips": clips}
@@ -104,15 +109,15 @@ async def _async_handle_get_clips(call: ServiceCall) -> ServiceResponse:
 @callback
 def _purge_clips(hass: HomeAssistant, _now: datetime) -> None:
     """Purge expired clips from the store."""
-    store = hass.data.get(DOMAIN)
+    store = hass.data.get(CLIP_STORE)
     if isinstance(store, ClipStore):
         store.purge_expired()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Z-Voice Tell Everyone from a config entry."""
-    if not isinstance(hass.data.get(DOMAIN), ClipStore):
-        hass.data[DOMAIN] = ClipStore()
+    if not isinstance(hass.data.get(CLIP_STORE), ClipStore):
+        hass.data[CLIP_STORE] = ClipStore()
 
     await hass.config_entries.async_forward_entry_setups(entry, [Platform.STT])
 

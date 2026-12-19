@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterable
 
 import pytest
-from homeassistant.components import stt
 from homeassistant.components.stt import (
     AudioBitRates,
     AudioChannels,
@@ -17,6 +16,7 @@ from homeassistant.components.stt import (
     SpeechResultState,
     SpeechToTextEntity,
 )
+from homeassistant.components.stt.const import DATA_COMPONENT
 from homeassistant.core import Context, HomeAssistant, SupportsResponse
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
@@ -109,7 +109,7 @@ async def setup_integration(
 ) -> tuple[TellEveryoneSTTEntity, MockConfigEntry]:
     """Set up the wrapper entity for tests."""
     assert await async_setup_component(hass, "stt", {})
-    component = hass.data[stt.DATA_COMPONENT]
+    component = hass.data[DATA_COMPONENT]
     if wrapped is not None:
         await component.async_add_entities([wrapped])
         await hass.async_block_till_done()
@@ -220,7 +220,9 @@ async def test_announcement_clip_is_trimmed(hass: HomeAssistant) -> None:
     pcm = make_sine_pcm(16000, 600, 440.0, 10000.0)
     pcm += bytes(200 * 32)
     pcm += make_sine_pcm(16000, 400, 440.0, 10000.0)
-    prefix = ANNOUNCE_RE.match(text).group(0)
+    prefix_match = ANNOUNCE_RE.match(text)
+    assert prefix_match is not None
+    prefix = prefix_match.group(0)
     expected_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, prefix, {})
 
     wrapper, _entry = await setup_integration(hass, fake)
@@ -268,7 +270,7 @@ async def test_wrapper_unavailable_when_wrapped_missing(
     wrapper, _entry = await setup_integration(hass, fake)
     assert wrapper.available is True
 
-    component = hass.data[stt.DATA_COMPONENT]
+    component = hass.data[DATA_COMPONENT]
     await component.async_remove_entity(fake.entity_id)
     await hass.async_block_till_done()
     assert wrapper.available is False

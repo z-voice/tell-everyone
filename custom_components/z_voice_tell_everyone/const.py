@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
+
+from homeassistant.util.hass_dict import HassKey
+
+if TYPE_CHECKING:
+    from .clips import ClipStore
 
 DOMAIN = "z_voice_tell_everyone"
+CLIP_STORE: HassKey[ClipStore] = HassKey(DOMAIN)
 
 CONF_STT_ENTITY_ID = "stt_entity_id"
 CONF_CACHE_ALL_VOICE = "cache_all_voice"

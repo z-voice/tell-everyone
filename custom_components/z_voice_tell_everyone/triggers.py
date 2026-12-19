@@ -17,6 +17,7 @@ from .const import (
     ANNOUNCE_BARE_TEMPLATES,
     ANNOUNCE_SENTENCES,
     CANCEL_RE,
+    CLIP_STORE,
     CONF_DINNER_BELL_MEDIA_ID,
     DOMAIN,
     PENDING_ANNOUNCE_SECONDS,
@@ -51,7 +52,7 @@ _LOGGER = logging.getLogger(__name__)
 
 def _store(hass: HomeAssistant) -> ClipStore | None:
     """Return the integration's clip store, if it has been created."""
-    store = hass.data.get(DOMAIN)
+    store = hass.data.get(CLIP_STORE)
     return store if isinstance(store, ClipStore) else None
 
 
@@ -60,7 +61,7 @@ def _get_or_create_store(hass: HomeAssistant) -> ClipStore:
     store = _store(hass)
     if store is None:
         store = ClipStore()
-        hass.data[DOMAIN] = store
+        hass.data[CLIP_STORE] = store
     return store
 
 

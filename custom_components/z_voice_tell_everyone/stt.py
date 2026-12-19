@@ -32,12 +32,12 @@ from .const import (
     ANNOUNCE_BARE_RE,
     ANNOUNCE_RE,
     CANCEL_RE,
+    CLIP_STORE,
     CONF_CACHE_ALL_VOICE,
     CONF_STT_ENTITY_ID,
     CONF_TTL_SECONDS,
     DEFAULT_OPTIONS,
     DEFAULT_TTL_SECONDS,
-    DOMAIN,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -64,13 +64,16 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
 
     def _wrapped(self) -> SpeechToTextEntity | None:
         """Return the wrapped STT entity, if it exists."""
-        if self.hass is None:
+        # Entity.hass is None until the entity is added; HA hides that from type checkers.
+        if self.hass is None:  # pyright: ignore[reportUnnecessaryComparison]
             return None
         return stt.async_get_speech_to_text_entity(self.hass, self._wrapped_entity_id)
 
+    # Entity declares available as a cached_property; integrations override it with a
+    # plain property (as HA core's own integrations do), which pyright reports.
     @property
     @override
-    def available(self) -> bool:
+    def available(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
         """Return False when the wrapped entity is missing."""
         wrapped = self._wrapped()
         return wrapped is not None and wrapped.available
@@ -153,10 +156,10 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
 
     def _store(self) -> ClipStore:
         """Return the integration's clip store, creating one if needed."""
-        store = self.hass.data.get(DOMAIN)
+        store = self.hass.data.get(CLIP_STORE)
         if store is None:
             store = ClipStore()
-            self.hass.data[DOMAIN] = store
+            self.hass.data[CLIP_STORE] = store
         return store
 
     def _process_result(
@@ -173,7 +176,7 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         if ANNOUNCE_BARE_RE.search(text):
             return result
 
-        store = self.hass.data.get(DOMAIN)
+        store = self.hass.data.get(CLIP_STORE)
         if isinstance(store, ClipStore) and store.take_pending_announce():
             if CANCEL_RE.search(text):
                 return result

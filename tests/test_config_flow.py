@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import probatio
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -34,16 +35,18 @@ async def test_user_flow_creates_entry(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result.get("type") is FlowResultType.FORM
+    assert result.get("step_id") == "user"
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_STT_ENTITY_ID: "stt.fake"}
     )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "Fake STT (Tell Everyone)"
-    assert result["data"] == {CONF_STT_ENTITY_ID: "stt.fake"}
-    assert result["result"].unique_id == "stt.fake"
+    assert result.get("type") is FlowResultType.CREATE_ENTRY
+    assert result.get("title") == "Fake STT (Tell Everyone)"
+    assert result.get("data") == {CONF_STT_ENTITY_ID: "stt.fake"}
+    created = result.get("result")
+    assert created is not None
+    assert created.unique_id == "stt.fake"
 
 
 async def test_user_flow_rejects_own_entity(hass: HomeAssistant) -> None:
@@ -59,8 +62,8 @@ async def test_user_flow_rejects_own_entity(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_STT_ENTITY_ID: own.entity_id}
     )
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {CONF_STT_ENTITY_ID: "own_entity"}
+    assert result.get("type") is FlowResultType.FORM
+    assert result.get("errors") == {CONF_STT_ENTITY_ID: "own_entity"}
 
 
 async def test_user_flow_aborts_when_already_configured(hass: HomeAssistant) -> None:
@@ -79,8 +82,8 @@ async def test_user_flow_aborts_when_already_configured(hass: HomeAssistant) -> 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_STT_ENTITY_ID: "stt.fake"}
     )
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
+    assert result.get("type") is FlowResultType.ABORT
+    assert result.get("reason") == "already_configured"
 
 
 async def test_options_flow_saves_values(hass: HomeAssistant) -> None:
@@ -94,8 +97,8 @@ async def test_options_flow_saves_values(hass: HomeAssistant) -> None:
     entry.add_to_hass(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result.get("type") is FlowResultType.FORM
+    assert result.get("step_id") == "init"
 
     user_input: dict[str, Any] = {
         CONF_CACHE_ALL_VOICE: True,
@@ -110,7 +113,7 @@ async def test_options_flow_saves_values(hass: HomeAssistant) -> None:
         CONF_DINNER_BELL_MEDIA_ID: "media-source://ding",
     }
     result = await hass.config_entries.options.async_configure(result["flow_id"], user_input)
-    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result.get("type") is FlowResultType.CREATE_ENTRY
     entry = hass.config_entries.async_get_entry(entry.entry_id)
     assert entry is not None
     assert dict(entry.options) == user_input
@@ -130,22 +133,34 @@ async def test_options_flow_cache_all_voice_is_first_and_defaults_off(
     entry.add_to_hass(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
-    schema = result["data_schema"].schema
+    assert result.get("type") is FlowResultType.FORM
+    schema_obj = result.get("data_schema")
+    assert schema_obj is not None
+    schema = schema_obj.schema
+    assert isinstance(schema, dict)
     assert list(schema)[0] == CONF_CACHE_ALL_VOICE
     assert isinstance(schema[CONF_CACHE_ALL_VOICE], BooleanSelector)
     marker = next(key for key in schema if key == CONF_CACHE_ALL_VOICE)
-    assert marker.default() is False
+    assert isinstance(marker, probatio.Optional)
+    default = marker.default
+    assert callable(default)
+    assert default() is False
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_CACHE_ALL_VOICE: True}
     )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result.get("type") is FlowResultType.CREATE_ENTRY
     entry = hass.config_entries.async_get_entry(entry.entry_id)
     assert entry is not None
     assert entry.options[CONF_CACHE_ALL_VOICE] is True
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    schema = result["data_schema"].schema
+    schema_obj = result.get("data_schema")
+    assert schema_obj is not None
+    schema = schema_obj.schema
+    assert isinstance(schema, dict)
     marker = next(key for key in schema if key == CONF_CACHE_ALL_VOICE)
-    assert marker.default() is True
+    assert isinstance(marker, probatio.Optional)
+    default = marker.default
+    assert callable(default)
+    assert default() is True

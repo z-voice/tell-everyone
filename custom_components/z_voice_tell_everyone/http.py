@@ -18,11 +18,11 @@ from homeassistant.util.network import is_local
 from . import audio
 from .clips import Clip, ClipStore
 from .const import (
+    CLIP_STORE,
     CONF_TRIANGLE_BASE_FREQ,
     CONF_TRIANGLE_DURATION_MS,
     CONF_TRIANGLE_VOLUME,
     DEFAULT_OPTIONS,
-    DOMAIN,
 )
 
 CLIP_URL_PATH = "/api/z_voice_tell_everyone/clip/{clip_file}"
@@ -179,7 +179,7 @@ class ClipView(HomeAssistantView):
         ):
             _LOGGER.debug("Denying clip request from host %r at %r", request.host, request.remote)
             raise web.HTTPNotFound
-        store = hass.data.get(DOMAIN)
+        store = hass.data.get(CLIP_STORE)
         if not isinstance(store, ClipStore):
             raise web.HTTPNotFound
 

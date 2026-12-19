@@ -26,6 +26,13 @@ TRANSCRIPTS = {
 }
 
 
+def _announce_prefix(text: str) -> str:
+    """Return the announcement prefix matched by ANNOUNCE_RE."""
+    match = ANNOUNCE_RE.match(text)
+    assert match is not None
+    return match.group(0)
+
+
 def _silence(ms: float) -> np.ndarray:
     """Return zero samples for the requested duration."""
     return np.zeros(int(round(RATE * ms / 1000.0)), dtype=np.float64)
@@ -100,7 +107,7 @@ def synthesize_speech(
 def _gaps_for(text: str, leading_ms: float) -> list[float]:
     """Return word gaps including a 0/45/90 ms boundary after the prefix."""
     word_count = len(text.split())
-    prefix_words = ANNOUNCE_RE.match(text).group(0).split()
+    prefix_words = _announce_prefix(text).split()
     prefix_gap = {300.0: 0.0, 600.0: 45.0, 1000.0: 90.0}[float(leading_ms)]
     gaps: list[float] = []
     for index in range(word_count - 1):
@@ -162,7 +169,7 @@ def test_find_prefix_end_trims_synthetic_announcements(
 def test_find_prefix_end_stereo_matches_mono() -> None:
     """Stereo input averages channels and returns a frame-aligned offset."""
     text = "announce we are leaving in five minutes"
-    prefix = ANNOUNCE_RE.match(text).group(0)
+    prefix = _announce_prefix(text)
     pcm, spans = synthesize_speech(
         text,
         leading_ms=300.0,
@@ -188,7 +195,7 @@ def test_find_prefix_end_silent_input_falls_back() -> None:
     """Silent input uses the fallback trim without crashing."""
     pcm = bytes(RATE * WIDTH * 2)
     text = "tell everyone dinner is ready"
-    prefix = ANNOUNCE_RE.match(text).group(0)
+    prefix = _announce_prefix(text)
 
     offset = audio.find_prefix_end(pcm, RATE, WIDTH, CHANNELS, text, prefix, DEFAULT_OPTIONS)
     fallback = audio.detect_smart_offset(pcm, RATE, WIDTH, CHANNELS, DEFAULT_OPTIONS)
@@ -204,7 +211,7 @@ def test_find_prefix_end_short_speech_falls_back() -> None:
     short_speech = (np.sin(2.0 * np.pi * 180.0 * t) * 10000.0).astype("<i2").tobytes()
     pcm += short_speech + _silence(50.0).astype("<i2").tobytes()
     text = "announce we are leaving in five minutes"
-    prefix = ANNOUNCE_RE.match(text).group(0)
+    prefix = _announce_prefix(text)
 
     offset = audio.find_prefix_end(pcm, RATE, WIDTH, CHANNELS, text, prefix, DEFAULT_OPTIONS)
     fallback = audio.detect_smart_offset(pcm, RATE, WIDTH, CHANNELS, DEFAULT_OPTIONS)
@@ -216,7 +223,7 @@ def test_find_prefix_end_short_speech_falls_back() -> None:
 def test_find_prefix_end_ignores_fallback_options_on_transcript_path() -> None:
     """Min/max/fallback trim options only affect the fallback path."""
     text = "tell everyone dinner is ready"
-    prefix = ANNOUNCE_RE.match(text).group(0)
+    prefix = _announce_prefix(text)
     pcm, _spans = synthesize_speech(
         text,
         leading_ms=300.0,

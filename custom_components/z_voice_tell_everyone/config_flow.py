@@ -14,13 +14,18 @@ from homeassistant.config_entries import (
 from homeassistant.const import ATTR_FRIENDLY_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+
+# Home Assistant's selector registry decorates selector classes with a bare
+# Selector type, so their config type arguments are partially unknown.
 from homeassistant.helpers.selector import (
-    BooleanSelector,
-    EntitySelector,
+    BooleanSelector,  # pyright: ignore[reportUnknownVariableType]
+    EntitySelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelectorConfig,
-    NumberSelector,
+    NumberSelector,  # pyright: ignore[reportUnknownVariableType]
+    NumberSelectorConfig,
     NumberSelectorMode,
-    TextSelector,
+    Selector,
+    TextSelector,  # pyright: ignore[reportUnknownVariableType]
     TextSelectorConfig,
 )
 
@@ -105,7 +110,6 @@ class ZVoiceTellEveryoneConfigFlow(ConfigFlow, domain=DOMAIN):
 class ZVoiceTellEveryoneOptionsFlow(OptionsFlow):
     """Handle options for Z-Voice Tell Everyone."""
 
-    @override
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage the integration options."""
         current = self.config_entry.options
@@ -123,7 +127,7 @@ class ZVoiceTellEveryoneOptionsFlow(OptionsFlow):
             maximum: float,
             step: float = 1,
             unit: str | None = None,
-        ) -> NumberSelector:
+        ) -> Selector[NumberSelectorConfig]:
             config: dict[str, Any] = {
                 "min": minimum,
                 "max": maximum,
@@ -132,7 +136,7 @@ class ZVoiceTellEveryoneOptionsFlow(OptionsFlow):
             }
             if unit is not None:
                 config["unit_of_measurement"] = unit
-            return NumberSelector(config)
+            return NumberSelector(config)  # pyright: ignore[reportUnknownVariableType]
 
         return self.async_show_form(
             step_id="init",

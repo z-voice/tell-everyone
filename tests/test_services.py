@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any, TypedDict
 
 import probatio
 import pytest
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import Context, HomeAssistant, ServiceResponse
 from homeassistant.exceptions import Unauthorized
+from homeassistant.util.json import JsonObjectType, JsonValueType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.z_voice_tell_everyone import clips as clips_module
@@ -15,6 +17,78 @@ from custom_components.z_voice_tell_everyone.clips import ClipStore
 from custom_components.z_voice_tell_everyone.const import CONF_STT_ENTITY_ID, DOMAIN
 
 BASE_URL = "http://192.168.1.10:8123"
+
+
+class ClipResponse(TypedDict):
+    """Typed shape of one clip in a get_clips response."""
+
+    id: str
+    text: str
+    is_announce: bool
+    has_food: bool
+    age_seconds: int
+    created: str
+    url: str | None
+    fx_url: str | None
+    raw_url: str | None
+
+
+class GetClipsResponse(TypedDict):
+    """Typed shape of the get_clips service response."""
+
+    clips: list[ClipResponse]
+
+
+def _require_str(item: JsonObjectType, key: str) -> str:
+    """Return a string field from a response item."""
+    value = item[key]
+    assert isinstance(value, str)
+    return value
+
+
+def _require_bool(item: JsonObjectType, key: str) -> bool:
+    """Return a boolean field from a response item."""
+    value = item[key]
+    assert isinstance(value, bool)
+    return value
+
+
+def _require_int(item: JsonObjectType, key: str) -> int:
+    """Return an integer field from a response item."""
+    value = item[key]
+    assert isinstance(value, int)
+    return value
+
+
+def _optional_str(item: JsonObjectType, key: str) -> str | None:
+    """Return an optional string field from a response item."""
+    value = item[key]
+    assert value is None or isinstance(value, str)
+    return value
+
+
+def _clip(item: JsonValueType) -> ClipResponse:
+    """Narrow one JSON clip item to its response type."""
+    assert isinstance(item, dict)
+    return {
+        "id": _require_str(item, "id"),
+        "text": _require_str(item, "text"),
+        "is_announce": _require_bool(item, "is_announce"),
+        "has_food": _require_bool(item, "has_food"),
+        "age_seconds": _require_int(item, "age_seconds"),
+        "created": _require_str(item, "created"),
+        "url": _optional_str(item, "url"),
+        "fx_url": _optional_str(item, "fx_url"),
+        "raw_url": _optional_str(item, "raw_url"),
+    }
+
+
+def _clips_response(result: ServiceResponse) -> GetClipsResponse:
+    """Narrow a get_clips service response to its typed shape."""
+    assert result is not None
+    clips = result.get("clips")
+    assert isinstance(clips, list)
+    return {"clips": [_clip(item) for item in clips]}
 
 
 async def _setup_entry(hass: HomeAssistant) -> MockConfigEntry:
@@ -71,8 +145,7 @@ async def test_get_clips_returns_newest_first_with_urls(hass: HomeAssistant, mon
         return_response=True,
     )
 
-    assert result is not None
-    items = result["clips"]
+    items = _clips_response(result)["clips"]
     assert [item["id"] for item in items] == [newer.id, older.id]
     expected_keys = {
         "id",
@@ -161,7 +234,7 @@ async def test_get_clips_raises_unauthorized_for_non_admin_user(
         )
 
 
-async def _call_get_clips(hass: HomeAssistant, data: dict) -> dict:
+async def _call_get_clips(hass: HomeAssistant, data: dict[str, Any]) -> GetClipsResponse:
     """Call get_clips and return its response."""
     result = await hass.services.async_call(
         DOMAIN,
@@ -170,8 +243,7 @@ async def _call_get_clips(hass: HomeAssistant, data: dict) -> dict:
         blocking=True,
         return_response=True,
     )
-    assert result is not None
-    return result
+    return _clips_response(result)
 
 
 def _add_clips(
