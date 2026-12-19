@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.components.conversation.agent_manager import get_agent_manager
@@ -25,18 +26,25 @@ if TYPE_CHECKING:
     from hassil.recognize import RecognizeResult
     from homeassistant.components.conversation.models import ConversationInput
 
-# AssistSatelliteEntityFeature.ANNOUNCE in homeassistant.components.assist_satellite.const.
-# Spelled out here so importing the integration does not load the satellite component's
-# optional ffmpeg dependencies.
+# AssistSatelliteEntityFeature.ANNOUNCE and START_CONVERSATION in
+# homeassistant.components.assist_satellite.const. Spelled out here so importing the
+# integration does not load the satellite component's optional ffmpeg dependencies.
 ANNOUNCE_FEATURE = 1
+START_CONVERSATION_FEATURE = 2
 
 ANNOUNCE_DELAY_S = 1.5
 DINNER_BELL_DELAY_S = 2.0
+IDLE_POLL_INTERVAL_S = 0.1
+IDLE_TIMEOUT_S = 5.0
+IDLE_MAX_POLLS = round(IDLE_TIMEOUT_S / IDLE_POLL_INTERVAL_S)
 
 REPLY_ANNOUNCE = "Telling everyone."
 REPLY_NO_RECORDING = "Sorry, I didn't get a recording of that."
 REPLY_NOTHING_TO_REPEAT = "There's nothing to repeat."
 REPLY_ASK_ANNOUNCEMENT = "What's the announcement?"
+REPLY_SAY_MESSAGE = "Say tell everyone, then your message."
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _store(hass: HomeAssistant) -> ClipStore | None:
@@ -54,16 +62,41 @@ def _get_or_create_store(hass: HomeAssistant) -> ClipStore:
     return store
 
 
-def _supports_announce(state: State | None) -> bool:
-    """Return whether a satellite state supports announcements."""
+def _supported_features(state: State | None) -> int:
+    """Return a satellite state's supported feature bits."""
     if state is None:
-        return False
+        return 0
     features = state.attributes.get("supported_features", 0)
     try:
-        features = int(features or 0)
+        return int(features or 0)
     except (TypeError, ValueError):
-        return False
-    return bool(features & ANNOUNCE_FEATURE)
+        return 0
+
+
+def _supports_announce(state: State | None) -> bool:
+    """Return whether a satellite state supports announcements."""
+    return bool(_supported_features(state) & ANNOUNCE_FEATURE)
+
+
+def _supports_start_conversation(state: State | None) -> bool:
+    """Return whether a satellite state supports starting conversations."""
+    return bool(_supported_features(state) & START_CONVERSATION_FEATURE)
+
+
+def _asking_satellite(
+    hass: HomeAssistant, satellite_id: str | None, device_id: str | None
+) -> str | None:
+    """Return the satellite that asked, by id or its device's satellite entity."""
+    if satellite_id:
+        return satellite_id
+    if device_id:
+        ent_reg = er.async_get(hass)
+        for entry in er.async_entries_for_device(
+            ent_reg, device_id, include_disabled_entities=True
+        ):
+            if entry.entity_id.startswith("assist_satellite."):
+                return entry.entity_id
+    return None
 
 
 def _all_satellites(hass: HomeAssistant) -> list[str]:
@@ -86,17 +119,9 @@ def _repeat_targets(
     hass: HomeAssistant, satellite_id: str | None, device_id: str | None
 ) -> list[str]:
     """Return the satellites that should repeat the announcement."""
-    if satellite_id:
-        target = satellite_id
+    target = _asking_satellite(hass, satellite_id, device_id)
+    if target is not None:
         return [target] if _supports_announce(hass.states.get(target)) else []
-    if device_id:
-        ent_reg = er.async_get(hass)
-        for entry in er.async_entries_for_device(
-            ent_reg, device_id, include_disabled_entities=True
-        ):
-            if entry.entity_id.startswith("assist_satellite."):
-                target = entry.entity_id
-                return [target] if _supports_announce(hass.states.get(target)) else []
     return _all_satellites(hass)
 
 
@@ -149,6 +174,32 @@ async def _play_repeat(
     await _play_on_targets(hass, clip, targets)
 
 
+async def _start_conversation_when_idle(hass: HomeAssistant, satellite_id: str) -> None:
+    """Wait for the satellite to be idle, then ask for the announcement."""
+    attempts = 0
+    while True:
+        state = hass.states.get(satellite_id)
+        if state is not None and state.state == "idle":
+            break
+        if attempts >= IDLE_MAX_POLLS:
+            break
+        await asyncio.sleep(IDLE_POLL_INTERVAL_S)
+        attempts += 1
+    try:
+        await hass.services.async_call(
+            "assist_satellite",
+            "start_conversation",
+            {
+                "entity_id": [satellite_id],
+                "start_message": REPLY_ASK_ANNOUNCEMENT,
+                "preannounce": False,
+            },
+            blocking=False,
+        )
+    except Exception as err:
+        _LOGGER.warning("Could not start conversation on %s: %s", satellite_id, err)
+
+
 @callback
 def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
     """Register the announce and repeat conversation triggers."""
@@ -186,9 +237,18 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
 
     async def announce_bare_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
         """Ask for the announcement message and wait briefly for the follow-up."""
+        satellite_id = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        if satellite_id is None or not _supports_start_conversation(hass.states.get(satellite_id)):
+            return REPLY_SAY_MESSAGE
         store = _get_or_create_store(hass)
         store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
-        return REPLY_ASK_ANNOUNCEMENT
+        hass.async_create_background_task(
+            _start_conversation_when_idle(hass, satellite_id),
+            name=f"{DOMAIN}_ask_announcement",
+        )
+        # An explicit "" is the final response and skips TTS (see repeat_callback),
+        # while start_conversation keeps the satellite listening for the message.
+        return ""
 
     unregister_announce = manager.register_trigger(ANNOUNCE_SENTENCES, announce_callback)
     unregister_repeat = manager.register_trigger(REPEAT_SENTENCES, repeat_callback)

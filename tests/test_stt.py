@@ -441,15 +441,30 @@ async def test_pending_followup_plays_through_announce_trigger(
 
     monkeypatch.setattr(triggers_module.asyncio, "sleep", _sleep)
     calls = async_mock_service(hass, "assist_satellite", "announce")
-    hass.states.async_set("assist_satellite.kitchen", "idle", {"supported_features": 1})
+    conversations = async_mock_service(hass, "assist_satellite", "start_conversation")
+    hass.states.async_set(
+        "assist_satellite.kitchen",
+        "idle",
+        {"supported_features": 3},
+    )
 
     fake = FakeWrappedSTT()
     wrapper, _entry = await setup_integration(hass, fake)
     store = hass.data[DOMAIN]
 
-    ask = await async_converse(hass, "tell everyone", None, Context(), language="en")
+    ask = await async_converse(
+        hass,
+        "tell everyone",
+        None,
+        Context(),
+        language="en",
+        satellite_id="assist_satellite.kitchen",
+    )
     speech = ask.response.speech.get("plain", {}).get("speech", "")
-    assert speech == "What's the announcement?"
+    assert speech == ""
+    await hass.async_block_till_done()
+    assert len(conversations) == 1
+    assert conversations[0].data["start_message"] == "What's the announcement?"
     assert store.has_pending_announce() is True
 
     fake.result = SpeechResult("dinner is ready", SpeechResultState.SUCCESS)
