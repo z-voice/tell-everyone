@@ -9,8 +9,9 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, TypeIs
 
 from homeassistant.components.conversation.agent_manager import get_agent_manager
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
@@ -37,6 +38,14 @@ from .const import (
     REPEAT_SENTENCES,
 )
 from .http import clip_options, clip_url
+from .rooms import (
+    area_satellites,
+    is_bare_room_phrase,
+    match_room_prefix,
+    room_bare_sentences,
+    room_names,
+    room_sentences,
+)
 
 if TYPE_CHECKING:
     from hassil.recognize import RecognizeResult
@@ -237,6 +246,21 @@ async def _play_announce(hass: HomeAssistant, clip: Clip, asking_satellite: str 
     await _play_on_targets(hass, clip, targets)
 
 
+def _area_announce_targets(hass: HomeAssistant, area_id: str) -> list[str]:
+    """Return the announce-capable satellites in an area."""
+    return [
+        entity_id
+        for entity_id in area_satellites(hass, area_id)
+        if _supports_announce(hass.states.get(entity_id))
+    ]
+
+
+async def _play_room_announce(hass: HomeAssistant, clip: Clip, targets: list[str]) -> None:
+    """Wait for the satellite's reply, then play on the requested room targets."""
+    await asyncio.sleep(ANNOUNCE_DELAY_S)
+    await _play_on_targets(hass, clip, targets)
+
+
 async def _play_repeat(
     hass: HomeAssistant,
     clip: Clip,
@@ -251,7 +275,9 @@ async def _play_repeat(
     await _play_on_targets(hass, clip, targets)
 
 
-async def _ask_for_announcement(hass: HomeAssistant, satellite_id: str) -> None:
+async def _ask_for_announcement(
+    hass: HomeAssistant, satellite_id: str, area_id: str | None = None
+) -> None:
     """Wait for the satellite to be idle, then ask for the announcement."""
     attempts = 0
     while True:
@@ -296,12 +322,15 @@ async def _ask_for_announcement(hass: HomeAssistant, satellite_id: str) -> None:
     if clip is None:
         _LOGGER.debug("No matching clip for answer on %s: %s", satellite_id, sentence)
         return
-    targets = house_targets(
-        _all_satellites(hass),
-        clip_options(hass, clip),
-        satellite_id,
-        dt_util.now().time(),
-    )
+    if area_id is not None:
+        targets = _area_announce_targets(hass, area_id)
+    else:
+        targets = house_targets(
+            _all_satellites(hass),
+            clip_options(hass, clip),
+            satellite_id,
+            dt_util.now().time(),
+        )
     if not targets:
         return
     await _play_on_targets(hass, clip, targets)
@@ -316,9 +345,16 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
         user_input: ConversationInput, result: RecognizeResult
     ) -> str | None:
         """Play back the recording matching the spoken announcement."""
-        if ANNOUNCE_BARE_RE.search(user_input.text):
+        rooms = room_names(hass)
+        if (
+            ANNOUNCE_BARE_RE.search(user_input.text)
+            or match_room_prefix(user_input.text, rooms) is not None
+            or is_bare_room_phrase(user_input.text, rooms)
+        ):
             # "announce to everyone" also fits "announce {message}"; let the bare
-            # trigger answer (the default agent skips None responses).
+            # trigger answer (the default agent skips None responses). Room
+            # phrases also fit the house-wide templates and are handled by the
+            # room triggers.
             return None
         store = _store(hass)
         clip = store.find_recent_by_text(user_input.text) if store is not None else None
@@ -360,15 +396,94 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
         # while ask_question plays the question and listens for the message.
         return ""
 
+    async def room_callback(user_input: ConversationInput, result: RecognizeResult) -> str | None:
+        """Play the recording matching a room announcement on that room's satellites."""
+        rooms = room_names(hass)
+        if is_bare_room_phrase(user_input.text, rooms):
+            # "announce to the kitchen that" also fits "<room> [that] {message}";
+            # let the bare room trigger ask for the message.
+            return None
+        match = match_room_prefix(user_input.text, rooms)
+        if match is None:
+            return None
+        room, _prefix = match
+        area = ar.async_get(hass).async_get_area(room.area_id)
+        if area is None:
+            return None
+        area_name = area.name
+        store = _store(hass)
+        clip = store.find_recent_by_text(user_input.text) if store is not None else None
+        if clip is None:
+            return REPLY_NO_RECORDING
+        targets = _area_announce_targets(hass, room.area_id)
+        if not targets:
+            return f"There's no speaker in the {area_name}."
+        hass.async_create_background_task(
+            _play_room_announce(hass, clip, targets), name=f"{DOMAIN}_announce_room"
+        )
+        return f"Telling the {area_name}."
+
+    async def room_bare_callback(
+        user_input: ConversationInput, result: RecognizeResult
+    ) -> str | None:
+        """Ask for the announcement message, then play it in the requested room."""
+        match = match_room_prefix(user_input.text, room_names(hass))
+        if match is None:
+            return None
+        room, _prefix = match
+        satellite_id = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        if satellite_id is None or not _supports_start_conversation(hass.states.get(satellite_id)):
+            return REPLY_SAY_MESSAGE
+        store = _get_or_create_store(hass)
+        store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+        hass.async_create_background_task(
+            _ask_for_announcement(hass, satellite_id, room.area_id),
+            name=f"{DOMAIN}_ask_announcement",
+        )
+        return ""
+
     unregister_announce = manager.register_trigger(ANNOUNCE_SENTENCES, announce_callback)
     unregister_repeat = manager.register_trigger(REPEAT_SENTENCES, repeat_callback)
     unregister_announce_bare = manager.register_trigger(
         ANNOUNCE_BARE_TEMPLATES, announce_bare_callback
     )
 
+    room_unregisters: list[CALLBACK_TYPE] = []
+
+    @callback
+    def unregister_rooms() -> None:
+        """Unregister the room triggers, if any are registered."""
+        while room_unregisters:
+            room_unregisters.pop()()
+
+    @callback
+    def register_rooms() -> None:
+        """Register room triggers for the current area names."""
+        unregister_rooms()
+        names = room_names(hass)
+        if not names:
+            return
+        room_unregisters.append(manager.register_trigger(room_sentences(names), room_callback))
+        room_unregisters.append(
+            manager.register_trigger(room_bare_sentences(names), room_bare_callback)
+        )
+
+    register_rooms()
+
+    @callback
+    def area_registry_updated(_event: Event[ar.EventAreaRegistryUpdatedData]) -> None:
+        """Re-register room triggers when the area registry changes."""
+        register_rooms()
+
+    unregister_area_listener = hass.bus.async_listen(
+        ar.EVENT_AREA_REGISTRY_UPDATED, area_registry_updated
+    )
+
     @callback
     def unregister() -> None:
         """Unregister all conversation triggers."""
+        unregister_area_listener()
+        unregister_rooms()
         unregister_announce()
         unregister_repeat()
         unregister_announce_bare()

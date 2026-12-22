@@ -53,6 +53,16 @@ Or say the phrase on its own (*"Tell everyone"*, *"Make an announcement"*). The 
 *"What's the announcement?"* and keeps listening; your answer is the announcement. Say *"never
 mind"* or *"cancel"* to stop.
 
+**Announce to one room**
+
+- *announce to (the) kitchen (that) …*, *broadcast to (the) kitchen …*, *tell (the) kitchen …*
+
+Room names come from your Home Assistant areas and their aliases, and new or renamed areas work
+straight away. The announcement plays on every satellite in that area, including the one you spoke
+to; the "never announce" and quiet-hours options do not apply, because you asked for the room by
+name. *"Announce to the kitchen"* on its own asks *"What's the announcement?"* like the house-wide
+version.
+
 **Repeat the last announcement, only on the satellite you asked**
 
 - *repeat*, *repeat that*, *say that again*, *can you repeat that*

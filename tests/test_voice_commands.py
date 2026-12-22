@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from homeassistant.core import Context, HomeAssistant, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.network import NoURLAvailableError
@@ -100,6 +101,29 @@ def _add_satellite(
     if features is None:
         features = ANNOUNCE_FEATURE if announce else 0
     hass.states.async_set(entity_id, "idle", {"supported_features": features})
+
+
+def _add_registered_satellite(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    *,
+    unique_id: str,
+    area_id: str | None = None,
+    device_id: str | None = None,
+    features: int = ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+) -> str:
+    """Add an assist satellite registry entry with state and optional area."""
+    entry = entity_registry.async_get_or_create(
+        "assist_satellite",
+        "test",
+        unique_id,
+        suggested_object_id=unique_id,
+        device_id=device_id,
+    )
+    if area_id is not None:
+        entity_registry.async_update_entity(entry.entity_id, area_id=area_id)
+    hass.states.async_set(entry.entity_id, "idle", {"supported_features": features})
+    return entry.entity_id
 
 
 def _freeze_now(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
@@ -1240,6 +1264,289 @@ async def test_bare_phrase_that_fits_announce_template_still_asks(
     assert questions[0].data["entity_id"] == "assist_satellite.kitchen"
     assert questions[0].data["question"] == "What's the announcement?"
     assert questions[0].data["preannounce"] is False
+
+
+async def test_room_announce_plays_only_in_requested_room(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A room announcement plays only in that room and does not run house-wide."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen")
+    living = area_registry.async_create("Living Room")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    _add_registered_satellite(hass, entity_registry, unique_id="living", area_id=living.id)
+    clip = _add_clip(hass, entry, "announce to the kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, "announce to the kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling the Kitchen."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
+    )
+    assert [delay for delay in sleeps if delay] == [1.5]
+
+
+async def test_room_announce_via_alias_replies_with_area_name(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """An area alias triggers the room announcement and the reply uses the area name."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen", aliases={"Cocina"})
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    _add_clip(hass, entry, "tell cocina dinner is ready")
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, "tell cocina dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling the Kitchen."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+
+
+async def test_room_announce_targets_satellite_through_device_area(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    device_registry: dr.DeviceRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A satellite assigned to the area through its device is targeted."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen")
+    device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "kitchen-device")},
+    )
+    device_registry.async_update_device(device.id, area_id=kitchen.id)
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", device_id=device.id
+    )
+    _add_clip(hass, entry, "tell kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, "tell kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling the Kitchen."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+
+
+async def test_room_announce_without_satellite_replies_no_speaker(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """An area with no satellite replies that there is no speaker and plays nothing."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    area_registry.async_create("Kitchen")
+    living = area_registry.async_create("Living Room")
+    _add_registered_satellite(hass, entity_registry, unique_id="living", area_id=living.id)
+    _add_clip(hass, entry, "announce to the kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, "announce to the kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's no speaker in the Kitchen."
+    assert calls == []
+
+
+async def test_room_announce_ignores_excluded_and_quiet_options(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Excluded, quiet and asking-satellite filters do not apply to room announcements."""
+    entry = await _setup_entry(
+        hass,
+        options={
+            CONF_PLAY_ON_ASKING_SATELLITE: False,
+            CONF_EXCLUDED_SATELLITES: ["assist_satellite.kitchen"],
+            CONF_QUIET_SATELLITES: ["assist_satellite.kitchen"],
+            CONF_QUIET_START: "21:00:00",
+            CONF_QUIET_END: "07:00:00",
+        },
+    )
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen")
+    living = area_registry.async_create("Living Room")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    _add_registered_satellite(hass, entity_registry, unique_id="living", area_id=living.id)
+    _add_clip(hass, entry, "tell kitchen dinner is ready")
+    _freeze_now(monkeypatch, datetime(2026, 1, 1, 23, 0, 0))
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(
+        hass, "tell kitchen dinner is ready", satellite_id=kitchen_satellite
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling the Kitchen."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+
+
+async def test_bare_room_announce_asks_and_plays_answer_only_in_room(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A bare room phrase asks for the message and plays the answer only in that room."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "tell kitchen dinner is ready"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    kitchen = area_registry.async_create("Kitchen")
+    living = area_registry.async_create("Living Room")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    _add_registered_satellite(hass, entity_registry, unique_id="living", area_id=living.id)
+    clip = _add_clip(hass, entry, "tell kitchen dinner is ready")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(
+        hass, "announce to the kitchen", satellite_id=kitchen_satellite
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert store.has_pending_announce() is False
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == kitchen_satellite
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert len(announces) == 1
+    assert announces[0].data["entity_id"] == [kitchen_satellite]
+    assert announces[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ["announce to the kitchen that", "tell the kitchen that", "broadcast to kitchen"]
+)
+async def test_bare_room_phrase_with_that_always_asks(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+    text: str,
+) -> None:
+    """Bare room phrases that also fit "<room> [that] {message}" ask instead of failing."""
+    await _setup_entry(hass)
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "never mind"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    kitchen = area_registry.async_create("Kitchen")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, text, satellite_id=kitchen_satellite)
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(questions) == 1
+
+
+async def test_new_and_renamed_areas_register_room_triggers_without_reload(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Areas created or renamed after setup get working room triggers."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    _add_clip(hass, entry, "announce to the kitchen dinner is ready")
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, "announce to the kitchen dinner is ready")
+    await hass.async_block_till_done()
+    assert _speech(result) == "Telling the Kitchen."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+
+    calls.clear()
+    area_registry.async_update(kitchen.id, name="Den")
+    await hass.async_block_till_done()
+    _add_clip(hass, entry, "announce to the den dinner is ready")
+
+    result = await triggers_converse(hass, "announce to the den dinner is ready")
+    await hass.async_block_till_done()
+    assert _speech(result) == "Telling the Den."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+
+
+async def test_house_wide_announce_still_plays_everywhere_with_rooms(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A house-wide announcement still plays on every announce-capable satellite."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen")
+    living = area_registry.async_create("Living Room")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    living_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="living", area_id=living.id
+    )
+    _add_clip(hass, entry, "announce dinner is ready")
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(hass, "announce dinner is ready")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert set(calls[0].data["entity_id"]) == {kitchen_satellite, living_satellite}
 
 
 async def triggers_converse(
