@@ -63,6 +63,14 @@ to; the "never announce" and quiet-hours options do not apply, because you asked
 name. *"Announce to the kitchen"* on its own asks *"What's the announcement?"* like the house-wide
 version.
 
+**Reply to an announcement**
+
+- *reply (that) …*, *reply with …*, *send a reply …*
+
+The reply plays only on the satellite that sent the latest announcement or reply from another
+satellite, so a back-and-forth works. *"Reply"* on its own asks *"What's your reply?"*. Replies are
+not announcements: *"repeat"* still plays the last announcement.
+
 **Repeat the last announcement, only on the satellite you asked**
 
 - *repeat*, *repeat that*, *say that again*, *can you repeat that*

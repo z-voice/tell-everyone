@@ -6,7 +6,7 @@ import asyncio
 import datetime
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, TypeIs
+from typing import TYPE_CHECKING, Literal, TypeIs
 
 from homeassistant.components.conversation.agent_manager import get_agent_manager
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
@@ -36,6 +36,9 @@ from .const import (
     DOMAIN,
     PENDING_ANNOUNCE_SECONDS,
     REPEAT_SENTENCES,
+    REPLY_BARE_RE,
+    REPLY_BARE_TEMPLATES,
+    REPLY_SENTENCES,
 )
 from .http import clip_options, clip_url
 from .rooms import (
@@ -68,6 +71,9 @@ REPLY_NO_RECORDING = "Sorry, I didn't get a recording of that."
 REPLY_NOTHING_TO_REPEAT = "There's nothing to repeat."
 REPLY_ASK_ANNOUNCEMENT = "What's the announcement?"
 REPLY_SAY_MESSAGE = "Say tell everyone, then your message."
+REPLY_NO_REPLY_TARGET = "There's no announcement to reply to."
+REPLY_SENDING = "Sending your reply."
+REPLY_ASK_REPLY = "What's your reply?"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -261,6 +267,12 @@ async def _play_room_announce(hass: HomeAssistant, clip: Clip, targets: list[str
     await _play_on_targets(hass, clip, targets)
 
 
+async def _play_reply(hass: HomeAssistant, clip: Clip, target: str) -> None:
+    """Wait for the asking satellite's reply, then play it on the target."""
+    await asyncio.sleep(ANNOUNCE_DELAY_S)
+    await _play_on_targets(hass, clip, [target])
+
+
 async def _play_repeat(
     hass: HomeAssistant,
     clip: Clip,
@@ -276,9 +288,13 @@ async def _play_repeat(
 
 
 async def _ask_for_announcement(
-    hass: HomeAssistant, satellite_id: str, area_id: str | None = None
+    hass: HomeAssistant,
+    satellite_id: str,
+    area_id: str | None = None,
+    *,
+    kind: Literal["announce", "reply"] = "announce",
 ) -> None:
-    """Wait for the satellite to be idle, then ask for the announcement."""
+    """Wait for the satellite to be idle, then ask for the announcement or reply."""
     attempts = 0
     while True:
         state = hass.states.get(satellite_id)
@@ -288,6 +304,7 @@ async def _ask_for_announcement(
             break
         await asyncio.sleep(IDLE_POLL_INTERVAL_S)
         attempts += 1
+    question = REPLY_ASK_REPLY if kind == "reply" else REPLY_ASK_ANNOUNCEMENT
     try:
         try:
             response = await hass.services.async_call(
@@ -295,7 +312,7 @@ async def _ask_for_announcement(
                 "ask_question",
                 {
                     "entity_id": satellite_id,
-                    "question": REPLY_ASK_ANNOUNCEMENT,
+                    "question": question,
                     "preannounce": False,
                 },
                 blocking=True,
@@ -322,7 +339,15 @@ async def _ask_for_announcement(
     if clip is None:
         _LOGGER.debug("No matching clip for answer on %s: %s", satellite_id, sentence)
         return
-    if area_id is not None:
+    if store is None:
+        return
+    store.record_sent(clip.id, satellite_id)
+    if kind == "reply":
+        target = store.reply_target(satellite_id)
+        if target is None or not _supports_announce(hass.states.get(target)):
+            return
+        targets = [target]
+    elif area_id is not None:
         targets = _area_announce_targets(hass, area_id)
     else:
         targets = house_targets(
@@ -357,14 +382,53 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
             # room triggers.
             return None
         store = _store(hass)
-        clip = store.find_recent_by_text(user_input.text) if store is not None else None
+        if store is None:
+            return REPLY_NO_RECORDING
+        clip = store.find_recent_by_text(user_input.text)
         if clip is None:
             return REPLY_NO_RECORDING
         asking_satellite = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        if asking_satellite is not None:
+            store.record_sent(clip.id, asking_satellite)
         hass.async_create_background_task(
             _play_announce(hass, clip, asking_satellite), name=f"{DOMAIN}_announce"
         )
         return REPLY_ANNOUNCE
+
+    async def reply_callback(user_input: ConversationInput, result: RecognizeResult) -> str | None:
+        """Play the reply recording on the satellite that sent the announcement."""
+        if REPLY_BARE_RE.search(user_input.text):
+            # Bare reply phrases also fit "reply {message}"; let the bare trigger
+            # answer.
+            return None
+        store = _store(hass)
+        asking = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        if store is None or asking is None:
+            return REPLY_NO_REPLY_TARGET
+        target = store.reply_target(asking)
+        if target is None or not _supports_announce(hass.states.get(target)):
+            return REPLY_NO_REPLY_TARGET
+        clip = store.find_recent_by_text(user_input.text)
+        if clip is None:
+            return REPLY_NO_RECORDING
+        store.record_sent(clip.id, asking)
+        hass.async_create_background_task(_play_reply(hass, clip, target), name=f"{DOMAIN}_reply")
+        return REPLY_SENDING
+
+    async def reply_bare_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
+        """Ask for the reply message and target the satellite that announced."""
+        asking = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        if asking is None or not _supports_start_conversation(hass.states.get(asking)):
+            return REPLY_SAY_MESSAGE
+        store = _get_or_create_store(hass)
+        if store.reply_target(asking) is None:
+            return REPLY_NO_REPLY_TARGET
+        store.start_pending_announce(PENDING_ANNOUNCE_SECONDS, kind="reply")
+        hass.async_create_background_task(
+            _ask_for_announcement(hass, asking, kind="reply"),
+            name=f"{DOMAIN}_ask_reply",
+        )
+        return ""
 
     async def repeat_callback(user_input: ConversationInput, result: RecognizeResult) -> str:
         """Repeat the latest announcement on the asking satellite."""
@@ -412,12 +476,17 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
             return None
         area_name = area.name
         store = _store(hass)
-        clip = store.find_recent_by_text(user_input.text) if store is not None else None
+        if store is None:
+            return REPLY_NO_RECORDING
+        clip = store.find_recent_by_text(user_input.text)
         if clip is None:
             return REPLY_NO_RECORDING
         targets = _area_announce_targets(hass, room.area_id)
         if not targets:
             return f"There's no speaker in the {area_name}."
+        asking_satellite = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        if asking_satellite is not None:
+            store.record_sent(clip.id, asking_satellite)
         hass.async_create_background_task(
             _play_room_announce(hass, clip, targets), name=f"{DOMAIN}_announce_room"
         )
@@ -447,6 +516,8 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
     unregister_announce_bare = manager.register_trigger(
         ANNOUNCE_BARE_TEMPLATES, announce_bare_callback
     )
+    unregister_reply = manager.register_trigger(REPLY_SENTENCES, reply_callback)
+    unregister_reply_bare = manager.register_trigger(REPLY_BARE_TEMPLATES, reply_bare_callback)
 
     room_unregisters: list[CALLBACK_TYPE] = []
 
@@ -487,5 +558,7 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
         unregister_announce()
         unregister_repeat()
         unregister_announce_bare()
+        unregister_reply()
+        unregister_reply_bare()
 
     return unregister

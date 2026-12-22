@@ -70,7 +70,13 @@ async def _setup_entry(
     return entry
 
 
-def _add_clip(hass: HomeAssistant, entry: MockConfigEntry, text: str):
+def _add_clip(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    text: str,
+    *,
+    is_reply: bool = False,
+):
     """Store a small clip in the integration's store."""
     store = hass.data[DOMAIN]
     assert isinstance(store, ClipStore)
@@ -82,6 +88,7 @@ def _add_clip(hass: HomeAssistant, entry: MockConfigEntry, text: str):
         width=2,
         channels=1,
         ttl_seconds=300,
+        is_reply=is_reply,
     )
 
 
@@ -1547,6 +1554,564 @@ async def test_house_wide_announce_still_plays_everywhere_with_rooms(
     assert _speech(result) == "Telling everyone."
     assert len(calls) == 1
     assert set(calls[0].data["entity_id"]) == {kitchen_satellite, living_satellite}
+
+
+async def test_reply_plays_only_on_announcing_satellite(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A reply plays only on the satellite that sent the announcement."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    reply_clip = _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    announce_result = await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    assert _speech(announce_result) == "Telling everyone."
+    assert len(calls) == 1
+    assert set(calls[0].data["entity_id"]) == {
+        "assist_satellite.kitchen",
+        "assist_satellite.living",
+    }
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.living"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sending your reply."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{reply_clip.id}_fx.wav"
+    )
+
+
+async def test_reply_back_and_forth_targets_the_other_satellite(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A satellite replies to a reply, targeting the previous sender."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+    second_reply = _add_clip(hass, entry, "reply see you soon", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.living"
+    )
+    await hass.async_block_till_done()
+    assert _speech(result) == "Sending your reply."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply see you soon", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sending your reply."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.living"]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{second_reply.id}_fx.wav"
+    )
+
+
+async def test_reply_to_own_announcement_has_no_target(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Replying to your own announcement does not target yourself."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's no announcement to reply to."
+    assert calls == []
+
+
+async def test_typed_reply_has_no_target(hass: HomeAssistant, sleeps: list[float]) -> None:
+    """Typed input with no asking satellite cannot target anyone."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+
+    result = await triggers_converse(hass, "reply I'll be right down")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's no announcement to reply to."
+    assert calls == []
+
+
+async def test_reply_after_announcement_expires_has_no_target(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """An expired announcement no longer gives a reply target."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    announcement = _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+    announcement.expires = 0.0
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.living"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's no announcement to reply to."
+    assert calls == []
+
+
+async def test_reply_without_matching_recording_is_sorry(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A reply with no stored recording gets the sorry reply."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.living"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sorry, I didn't get a recording of that."
+    assert calls == []
+
+
+async def test_reply_to_satellite_that_cannot_announce_has_no_target(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A sender that cannot announce is not a valid reply target."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(
+        hass,
+        "assist_satellite.living",
+        features=START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.living"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's no announcement to reply to."
+    assert calls == []
+
+
+@pytest.mark.parametrize("text", ["reply", "reply with"])
+async def test_bare_reply_asks_and_plays_answer_on_sender(
+    hass: HomeAssistant, sleeps: list[float], text: str
+) -> None:
+    """Bare reply phrases ask for the reply and play it only on the sender."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "reply I'll be right down"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.living",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    reply_clip = _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    announces.clear()
+
+    result = await triggers_converse(hass, text, satellite_id="assist_satellite.living")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert store.has_pending_announce() is False
+    assert len(questions) == 1
+    assert questions[0].data["entity_id"] == "assist_satellite.living"
+    assert questions[0].data["question"] == "What's your reply?"
+    assert questions[0].data["preannounce"] is False
+    assert len(announces) == 1
+    assert announces[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    assert announces[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{reply_clip.id}_fx.wav"
+    )
+
+
+async def test_bare_reply_answer_can_be_replied_to(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A reply answered through the question path is recorded as sent."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "reply I'll be right down"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.living",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+    second_reply = _add_clip(hass, entry, "reply see you soon", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    announces.clear()
+
+    await triggers_converse(hass, "reply", satellite_id="assist_satellite.living")
+    await hass.async_block_till_done()
+    assert len(announces) == 1
+    assert announces[0].data["entity_id"] == ["assist_satellite.kitchen"]
+    announces.clear()
+
+    result = await triggers_converse(
+        hass, "reply see you soon", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sending your reply."
+    assert len(announces) == 1
+    assert announces[0].data["entity_id"] == ["assist_satellite.living"]
+    assert announces[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{second_reply.id}_fx.wav"
+    )
+
+
+async def test_bare_reply_without_start_conversation_returns_hint(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A satellite without START_CONVERSATION gets the usage hint."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    announces.clear()
+
+    result = await triggers_converse(hass, "reply", satellite_id="assist_satellite.living")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Say tell everyone, then your message."
+    assert questions == []
+    assert announces == []
+
+
+async def test_bare_reply_without_target_returns_no_target_without_asking(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A bare reply with no announcement sender does not ask a question."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": ""},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    announces.clear()
+
+    result = await triggers_converse(hass, "reply", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's no announcement to reply to."
+    assert questions == []
+    assert store.has_pending_announce() is False
+    assert announces == []
+
+
+async def test_bare_reply_never_mind_plays_nothing(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A cancel phrase from the reply question plays nothing."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "never mind"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.kitchen",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_satellite(
+        hass,
+        "assist_satellite.living",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "never mind")
+    store = hass.data[DOMAIN]
+    assert isinstance(store, ClipStore)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    announces.clear()
+
+    result = await triggers_converse(hass, "reply", satellite_id="assist_satellite.living")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(questions) == 1
+    assert questions[0].data["question"] == "What's your reply?"
+    assert announces == []
+    assert store.has_pending_announce() is False
+
+
+async def test_repeat_after_reply_plays_latest_announcement(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """Repeat still plays the latest announcement after a reply was sent."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    announcement = _add_clip(hass, entry, "tell everyone dinner is ready")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.living"
+    )
+    await hass.async_block_till_done()
+    assert _speech(result) == "Sending your reply."
+    calls.clear()
+
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.living")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.living"]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{announcement.id}_fx.wav"
+    )
+
+
+async def test_repeat_ignores_reply_clips(hass: HomeAssistant, sleeps: list[float]) -> None:
+    """A reply clip is not an announcement and cannot be repeated as one."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "There's nothing to repeat."
+    assert calls == []
+
+
+async def test_room_announcement_records_sender_for_reply(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    area_registry: ar.AreaRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A reply to a room announcement targets the satellite that announced it."""
+    entry = await _setup_entry(hass)
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    kitchen = area_registry.async_create("Kitchen")
+    living = area_registry.async_create("Living Room")
+    kitchen_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="kitchen", area_id=kitchen.id
+    )
+    living_satellite = _add_registered_satellite(
+        hass, entity_registry, unique_id="living", area_id=living.id
+    )
+    _add_clip(hass, entry, "announce to the kitchen dinner is ready")
+    reply_clip = _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+    await hass.async_block_till_done()
+
+    result = await triggers_converse(
+        hass, "announce to the kitchen dinner is ready", satellite_id=living_satellite
+    )
+    await hass.async_block_till_done()
+    assert _speech(result) == "Telling the Kitchen."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [kitchen_satellite]
+    calls.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id=kitchen_satellite
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sending your reply."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == [living_satellite]
+    assert calls[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{reply_clip.id}_fx.wav"
+    )
+
+
+async def test_bare_announcement_records_sender_for_reply(
+    hass: HomeAssistant, sleeps: list[float]
+) -> None:
+    """A reply to a two-step announcement targets the satellite that announced it."""
+    entry = await _setup_entry(hass)
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "tell everyone dinner is ready"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(
+        hass,
+        "assist_satellite.living",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    reply_clip = _add_clip(hass, entry, "reply I'll be right down", is_reply=True)
+
+    result = await triggers_converse(hass, "tell everyone", satellite_id="assist_satellite.living")
+    await hass.async_block_till_done()
+    assert _speech(result) == ""
+    assert len(questions) == 1
+    assert questions[0].data["question"] == "What's the announcement?"
+    assert len(announces) == 1
+    assert set(announces[0].data["entity_id"]) == {
+        "assist_satellite.kitchen",
+        "assist_satellite.living",
+    }
+    announces.clear()
+
+    result = await triggers_converse(
+        hass, "reply I'll be right down", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Sending your reply."
+    assert len(announces) == 1
+    assert announces[0].data["entity_id"] == ["assist_satellite.living"]
+    assert announces[0].data["media_id"] == (
+        f"{BASE_URL}/api/z_voice_tell_everyone/clip/{reply_clip.id}_fx.wav"
+    )
 
 
 async def triggers_converse(
