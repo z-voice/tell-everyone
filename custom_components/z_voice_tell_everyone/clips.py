@@ -7,6 +7,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from .const import ANNOUNCE_RE, DEFAULT_TTL_SECONDS, FOOD_RE
 
@@ -34,6 +35,7 @@ class Clip:
     created_utc: datetime
     expires: float
     trim_offset: int = 0
+    is_reply: bool = False
 
 
 class ClipStore:
@@ -44,6 +46,8 @@ class ClipStore:
         self._clips: dict[str, Clip] = {}
         self._default_ttl_seconds = float(ttl_seconds)
         self._pending_announce_expires: float | None = None
+        self._pending_kind: Literal["announce", "reply"] = "announce"
+        self._sent: list[tuple[str, str]] = []
 
     def add(
         self,
@@ -56,6 +60,7 @@ class ClipStore:
         ttl_seconds: float | None = None,
         trim_offset: int = 0,
         is_announce: bool | None = None,
+        is_reply: bool = False,
     ) -> Clip:
         """Create and store a clip, returning it."""
         now = time.monotonic()
@@ -79,6 +84,7 @@ class ClipStore:
             created_utc=datetime.now(UTC),
             expires=now + ttl,
             trim_offset=trim_offset,
+            is_reply=bool(is_reply),
         )
         self._clips[clip.id] = clip
         return clip
@@ -118,22 +124,43 @@ class ClipStore:
                 return clip
         return None
 
-    def start_pending_announce(self, seconds: float) -> None:
-        """Mark that the next utterance is an announcement message for a while."""
+    def start_pending_announce(
+        self, seconds: float, kind: Literal["announce", "reply"] = "announce"
+    ) -> None:
+        """Mark that the next utterance is a follow-up message for a while."""
         self._pending_announce_expires = time.monotonic() + float(seconds)
+        self._pending_kind = kind
+
+    def take_pending_kind(self) -> Literal["announce", "reply"] | None:
+        """Consume and return the pending follow-up kind, or None."""
+        deadline = self._pending_announce_expires
+        self._pending_announce_expires = None
+        if deadline is None or deadline <= time.monotonic():
+            return None
+        return self._pending_kind
 
     def take_pending_announce(self) -> bool:
         """Consume and return whether an announcement follow-up is pending."""
-        deadline = self._pending_announce_expires
-        self._pending_announce_expires = None
-        if deadline is None:
-            return False
-        return deadline > time.monotonic()
+        return self.take_pending_kind() is not None
 
     def has_pending_announce(self) -> bool:
         """Return whether an unexpired announcement follow-up is pending."""
         deadline = self._pending_announce_expires
         return deadline is not None and deadline > time.monotonic()
+
+    def record_sent(self, clip_id: str, satellite_id: str) -> None:
+        """Remember that a clip was sent from a satellite, in time order."""
+        self._sent.append((clip_id, satellite_id))
+
+    def reply_target(self, asking_satellite: str) -> str | None:
+        """Return the sender of the newest active sent clip that is not the asker."""
+        for clip_id, satellite_id in reversed(self._sent):
+            if satellite_id == asking_satellite:
+                continue
+            if self.get(clip_id) is None:
+                continue
+            return satellite_id
+        return None
 
     def purge_expired(self) -> int:
         """Remove expired clips and return the number removed."""
@@ -141,4 +168,9 @@ class ClipStore:
         expired = [clip_id for clip_id, clip in self._clips.items() if clip.expires <= now]
         for clip_id in expired:
             del self._clips[clip_id]
+        self._sent = [
+            (clip_id, satellite_id)
+            for clip_id, satellite_id in self._sent
+            if clip_id in self._clips
+        ]
         return len(expired)

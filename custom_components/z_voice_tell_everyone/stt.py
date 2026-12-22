@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterable, AsyncIterator
-from typing import override
+from typing import Literal, override
 
 from homeassistant.components import stt
 from homeassistant.components.stt import (
@@ -38,6 +38,8 @@ from .const import (
     CONF_TTL_SECONDS,
     DEFAULT_OPTIONS,
     DEFAULT_TTL_SECONDS,
+    REPLY_BARE_RE,
+    REPLY_RE,
 )
 from .rooms import is_bare_room_phrase, match_room_prefix, room_names
 
@@ -175,15 +177,27 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
 
         text = result.text
         names = room_names(self.hass)
-        if ANNOUNCE_BARE_RE.search(text) or is_bare_room_phrase(text, names):
+        if (
+            ANNOUNCE_BARE_RE.search(text)
+            or REPLY_BARE_RE.search(text)
+            or is_bare_room_phrase(text, names)
+        ):
             return result
 
         room_match = match_room_prefix(text, names)
         store = self.hass.data.get(CLIP_STORE)
-        if isinstance(store, ClipStore) and store.take_pending_announce():
+        pending_kind: Literal["announce", "reply"] | None = None
+        if isinstance(store, ClipStore):
+            pending_kind = store.take_pending_kind()
+        if pending_kind is not None:
             if CANCEL_RE.search(text):
                 return result
-            if ANNOUNCE_RE.search(text) is None and room_match is None:
+            if pending_kind == "reply":
+                if REPLY_RE.search(text) is None:
+                    rewritten = SpeechResult(f"reply {text}", result.result)
+                    self._cache_result(metadata, rewritten, captured, trim_prefix=False)
+                    return rewritten
+            elif ANNOUNCE_RE.search(text) is None and room_match is None:
                 rewritten = SpeechResult(f"tell everyone {text}", result.result)
                 self._cache_result(metadata, rewritten, captured, trim_prefix=False)
                 return rewritten
@@ -212,8 +226,10 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         options = {**DEFAULT_OPTIONS, **self._entry.options}
         room_match = match_room_prefix(result.text, room_names(self.hass))
         announce_match = ANNOUNCE_RE.match(result.text)
-        is_announce = announce_match is not None or room_match is not None
-        if not options[CONF_CACHE_ALL_VOICE] and not is_announce:
+        reply_match = REPLY_RE.match(result.text)
+        is_reply = reply_match is not None
+        is_announce = (announce_match is not None or room_match is not None) and not is_reply
+        if not options[CONF_CACHE_ALL_VOICE] and not is_announce and not is_reply:
             return
 
         rate = int(metadata.sample_rate)
@@ -229,6 +245,8 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             prefix = room_match[1]
         elif announce_match is not None:
             prefix = announce_match.group(0)
+        elif reply_match is not None:
+            prefix = reply_match.group(0)
         if trim_prefix and prefix is not None:
             trim_offset = audio.find_prefix_end(
                 pcm,
@@ -253,4 +271,5 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             ttl_seconds=self._entry.options.get(CONF_TTL_SECONDS, DEFAULT_TTL_SECONDS),
             trim_offset=trim_offset,
             is_announce=is_announce,
+            is_reply=is_reply,
         )

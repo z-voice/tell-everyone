@@ -151,3 +151,87 @@ def test_pending_announce_state_is_consumed_and_expires(clock: FakeClock) -> Non
     assert store.has_pending_announce() is False
     assert store.take_pending_announce() is False
     assert store.has_pending_announce() is False
+
+
+def test_is_reply_flag_is_stored(clock: FakeClock) -> None:
+    """Reply clips carry is_reply=True and default to False."""
+    store = ClipStore()
+    plain = _add(store, "reply I'll be right down")
+    assert plain.is_reply is False
+
+    reply = store.add(
+        entry_id="entry-1",
+        text="reply I'll be right down",
+        pcm=b"\x01\x02",
+        rate=16000,
+        width=2,
+        channels=1,
+        is_reply=True,
+    )
+    assert reply.is_reply is True
+    assert reply.is_announce is False
+
+
+def test_record_sent_and_reply_target_newest_other_sender(clock: FakeClock) -> None:
+    """reply_target returns the newest active sender other than the asker."""
+    store = ClipStore()
+    assert store.reply_target("assist_satellite.kitchen") is None
+
+    first = _add(store, "first")
+    store.record_sent(first.id, "assist_satellite.kitchen")
+    assert store.reply_target("assist_satellite.living") == "assist_satellite.kitchen"
+    assert store.reply_target("assist_satellite.kitchen") is None
+
+    clock.now += 1
+    second = _add(store, "second")
+    store.record_sent(second.id, "assist_satellite.living")
+    assert store.reply_target("assist_satellite.kitchen") == "assist_satellite.living"
+    assert store.reply_target("assist_satellite.living") == "assist_satellite.kitchen"
+    assert store.reply_target("assist_satellite.bedroom") == "assist_satellite.living"
+
+
+def test_reply_target_ignores_expired_clips(clock: FakeClock) -> None:
+    """Expired clips are skipped and their sender records are purged."""
+    store = ClipStore()
+    old = _add(store, "old", ttl=10)
+    store.record_sent(old.id, "assist_satellite.old")
+    clock.now += 1
+    new = _add(store, "new", ttl=100)
+    store.record_sent(new.id, "assist_satellite.new")
+
+    clock.now += 10
+    assert store.reply_target("assist_satellite.asker") == "assist_satellite.new"
+    clock.now += 100
+    assert store.reply_target("assist_satellite.asker") is None
+    store.purge_expired()
+    assert store._sent == []
+
+
+def test_pending_announce_kind_defaults_to_announce(clock: FakeClock) -> None:
+    """Pending follow-ups default to the announce kind and are taken once."""
+    store = ClipStore()
+    assert store.take_pending_kind() is None
+
+    store.start_pending_announce(15)
+    assert store.has_pending_announce() is True
+    assert store.take_pending_kind() == "announce"
+    assert store.take_pending_kind() is None
+    assert store.take_pending_announce() is False
+
+
+def test_pending_reply_kind_is_consumed_once_and_expires(clock: FakeClock) -> None:
+    """Pending reply follow-ups report their kind, are taken once, and expire."""
+    store = ClipStore()
+    store.start_pending_announce(15, kind="reply")
+    assert store.has_pending_announce() is True
+    assert store.take_pending_kind() == "reply"
+    assert store.has_pending_announce() is False
+    assert store.take_pending_kind() is None
+    assert store.take_pending_announce() is False
+
+    store.start_pending_announce(15, "reply")
+    assert store.take_pending_announce() is True
+    store.start_pending_announce(15, "reply")
+    clock.now += 15
+    assert store.has_pending_announce() is False
+    assert store.take_pending_kind() is None

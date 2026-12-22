@@ -34,6 +34,7 @@ from custom_components.z_voice_tell_everyone.const import (
     DEFAULT_OPTIONS,
     DOMAIN,
     PENDING_ANNOUNCE_SECONDS,
+    REPLY_RE,
 )
 from custom_components.z_voice_tell_everyone.rooms import match_room_prefix, room_names
 from custom_components.z_voice_tell_everyone.stt import TellEveryoneSTTEntity
@@ -601,3 +602,134 @@ async def test_pending_followup_plays_through_announce_trigger(
     assert calls[0].data["media_id"] == (
         f"{base_url}/api/z_voice_tell_everyone/clip/{clip.id}_fx.wav"
     )
+
+
+async def test_reply_is_stored_and_trimmed_with_cache_all_off(hass: HomeAssistant) -> None:
+    """A reply is stored as a reply and trimmed even when cache-all is off."""
+    fake = FakeWrappedSTT()
+    text = "reply I'll be right down"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    pcm = make_sine_pcm(16000, 600, 440.0, 10000.0)
+    pcm += bytes(200 * 32)
+    pcm += make_sine_pcm(16000, 400, 440.0, 10000.0)
+    prefix_match = REPLY_RE.match(text)
+    assert prefix_match is not None
+    prefix = prefix_match.group(0)
+    expected_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, prefix, {})
+    assert expected_offset > 0
+
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: False})
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([pcm[:5000], pcm[5000:]])
+    )
+    assert result is fake.result
+
+    clips_list = hass.data[DOMAIN].active()
+    assert len(clips_list) == 1
+    clip = clips_list[0]
+    assert clip.text == text
+    assert clip.is_reply is True
+    assert clip.is_announce is False
+    assert clip.pcm == pcm
+    assert clip.trim_offset == expected_offset
+    assert clip.trim_offset % 2 == 0
+
+
+@pytest.mark.parametrize("text", ["reply", "send a reply", "reply."])
+async def test_bare_reply_is_never_stored(hass: HomeAssistant, text: str) -> None:
+    """A bare reply does not become a stored clip, even with cache-all on."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
+
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result is fake.result
+    assert hass.data[DOMAIN].active() == []
+
+
+async def test_pending_reply_followup_rewrites_and_stores_reply(hass: HomeAssistant) -> None:
+    """A pending reply follow-up is rewritten as a reply and stored untrimmed."""
+    assert DEFAULT_OPTIONS[CONF_CACHE_ALL_VOICE] is False
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS, "reply")
+
+    fake.result = SpeechResult("I'll be right down", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02" * 32])
+    )
+
+    assert result is not fake.result
+    assert result.text == "reply I'll be right down"
+    assert result.result is SpeechResultState.SUCCESS
+    assert store.has_pending_announce() is False
+
+    clips_list = store.active()
+    assert len(clips_list) == 1
+    clip = clips_list[0]
+    assert clip.text == "reply I'll be right down"
+    assert clip.trim_offset == 0
+    assert clip.is_reply is True
+    assert clip.is_announce is False
+
+    fake.result = SpeechResult("turn on the kitchen light", SpeechResultState.SUCCESS)
+    second = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x03\x04"])
+    )
+    assert second is fake.result
+    assert second.text == "turn on the kitchen light"
+    assert [item.text for item in store.active()] == ["reply I'll be right down"]
+
+
+async def test_pending_reply_followup_with_prefix_takes_normal_path(
+    hass: HomeAssistant,
+) -> None:
+    """A pending reply follow-up that repeats the reply prefix follows the normal path."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS, "reply")
+
+    text = "reply I'll be right down"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    pcm = make_sine_pcm(16000, 600, 440.0, 10000.0)
+    pcm += bytes(200 * 32)
+    pcm += make_sine_pcm(16000, 400, 440.0, 10000.0)
+    prefix_match = REPLY_RE.match(text)
+    assert prefix_match is not None
+    expected_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, prefix_match.group(0), {})
+
+    result = await wrapper.async_process_audio_stream(make_metadata(), collect_chunks([pcm]))
+
+    assert result is fake.result
+    assert result.text == text
+    assert store.has_pending_announce() is False
+    clips_list = store.active()
+    assert [clip.text for clip in clips_list] == [text]
+    assert clips_list[0].is_reply is True
+    assert clips_list[0].is_announce is False
+    assert clips_list[0].trim_offset == expected_offset
+
+
+async def test_cancel_during_pending_reply_is_not_rewritten_or_stored(
+    hass: HomeAssistant,
+) -> None:
+    """A cancel phrase consumes a pending reply and is neither rewritten nor stored."""
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS, "reply")
+
+    fake.result = SpeechResult("never mind", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result is fake.result
+    assert result.text == "never mind"
+    assert store.active() == []
+    assert store.has_pending_announce() is False

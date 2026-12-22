@@ -13,6 +13,11 @@ from custom_components.z_voice_tell_everyone.const import (
     CANCEL_RE,
     REPEAT_RE,
     REPEAT_SENTENCES,
+    REPLY_BARE_RE,
+    REPLY_BARE_TEMPLATES,
+    REPLY_RE,
+    REPLY_SENTENCES,
+    REPLY_STEMS,
     expand_sentence_template,
 )
 
@@ -42,6 +47,94 @@ def test_sentence_lists_match_documented_phrases() -> None:
         "what was the announcement",
         "play the announcement again",
     ]
+
+
+def test_reply_sentence_lists_match_documented_phrases() -> None:
+    """The reply sentence lists contain the documented templates."""
+    assert REPLY_SENTENCES == [
+        "reply [that] {message}",
+        "reply with {message}",
+        "send a reply [that] {message}",
+        "send a reply with {message}",
+    ]
+    assert REPLY_BARE_TEMPLATES == ["reply [that|with]", "send a reply [that|with]"]
+    assert "reply with" in expand_sentence_template(REPLY_BARE_TEMPLATES[0])
+
+
+@pytest.mark.parametrize("template", REPLY_SENTENCES)
+def test_every_reply_sentence_matches_reply_re(template: str) -> None:
+    """Every reply template matches the reply regex after filling the wildcard."""
+    literal = template.replace("{message}", "I'll be right down")
+    assert REPLY_RE.search(literal)
+    for phrase in expand_sentence_template(literal):
+        assert REPLY_RE.search(phrase), phrase
+
+
+@pytest.mark.parametrize("template", REPLY_BARE_TEMPLATES)
+def test_every_reply_bare_template_matches_bare_re(template: str) -> None:
+    """Every expansion of a bare reply template matches the bare reply regex."""
+    for phrase in expand_sentence_template(template):
+        assert REPLY_BARE_RE.search(phrase), phrase
+        assert REPLY_BARE_RE.search(f"{phrase}?"), phrase
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ", reply I'll be right down",
+        "REPLY: on my way",
+        "reply that we are leaving",
+        "reply with dinner is ready",
+        "send a reply to the kitchen",
+    ],
+)
+def test_reply_separators_and_case_are_accepted(text: str) -> None:
+    """Leading comma/space, separators after the prefix, and case are accepted."""
+    assert REPLY_RE.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "replying later",
+        "reply's fine",
+        "send a replyish thing",
+        "turn on the kitchen light",
+    ],
+)
+def test_non_reply_phrases_are_not_matched(text: str) -> None:
+    """Partial words and possessive forms are not reply prefixes."""
+    assert REPLY_RE.search(text) is None
+    assert REPLY_BARE_RE.search(text) is None
+
+
+@pytest.mark.parametrize("stem", REPLY_STEMS)
+def test_every_reply_stem_matches_bare_re(stem: str) -> None:
+    """A reply stem alone, optionally with 'that'/'with' and punctuation, is bare."""
+    for text in (
+        stem,
+        f"  {stem}  ",
+        f"{stem}.",
+        f"{stem}!",
+        f"{stem.upper()} that",
+        f"{stem} WITH?",
+    ):
+        assert REPLY_BARE_RE.search(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "reply I'll be right down",
+        "reply with dinner is ready",
+        "send a reply that we are leaving",
+        "replying later",
+        "turn on the kitchen light",
+    ],
+)
+def test_bare_re_rejects_replies_with_a_message(text: str) -> None:
+    """A bare reply stem followed by a message is not a bare reply."""
+    assert REPLY_BARE_RE.search(text) is None
 
 
 @pytest.mark.parametrize("template", ANNOUNCE_SENTENCES)

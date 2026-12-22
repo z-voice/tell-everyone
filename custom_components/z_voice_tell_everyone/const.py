@@ -102,6 +102,27 @@ def _announce_sentences() -> list[str]:
 
 ANNOUNCE_SENTENCES = _announce_sentences()
 
+# Single source of truth for reply phrases. REPLY_PREFIX_PATTERN accepts each
+# stem with an optional "that" or "with", mirroring ANNOUNCE_PREFIX_STEMS.
+REPLY_STEMS: tuple[str, ...] = ("reply", "send a reply")
+
+REPLY_PREFIXES: tuple[str, ...] = tuple(
+    f"{stem}{suffix}" for stem in REPLY_STEMS for suffix in ("", " that", " with")
+)
+REPLY_BARE_TEMPLATES: list[str] = [f"{stem} [that|with]" for stem in REPLY_STEMS]
+
+
+def _reply_sentences() -> list[str]:
+    """Build the hassil reply templates from the shared reply stems."""
+    sentences: list[str] = []
+    for stem in REPLY_STEMS:
+        sentences.append(f"{stem} [that] {{message}}")
+        sentences.append(f"{stem} with {{message}}")
+    return sentences
+
+
+REPLY_SENTENCES: list[str] = _reply_sentences()
+
 REPEAT_SENTENCES = [
     "repeat",
     "repeat that",
@@ -121,11 +142,12 @@ def expand_sentence_template(template: str) -> list[str]:
     phrases = [""]
     for token in template.split():
         if token.startswith("[") and token.endswith("]"):
-            word = token[1:-1]
+            # "[that]" is optional; "[that|with]" is an optional choice.
+            words = token[1:-1].split("|")
             phrases = [
                 candidate
                 for phrase in phrases
-                for candidate in (phrase, f"{phrase} {word}".strip())
+                for candidate in (phrase, *(f"{phrase} {word}".strip() for word in words))
             ]
         else:
             phrases = [f"{phrase} {token}".strip() for phrase in phrases]
@@ -149,6 +171,19 @@ _ANNOUNCE_BARE_PATTERN = "|".join(
     _phrase_pattern(stem) for stem in sorted(ANNOUNCE_BARE_SENTENCES, key=len, reverse=True)
 )
 ANNOUNCE_BARE_RE = re.compile(rf"(?i)^\s*(?:{_ANNOUNCE_BARE_PATTERN})(?:\s+that)?[\s.,;:!?]*$")
+
+_REPLY_PREFIX_PATTERN = "|".join(
+    re.escape(prefix) for prefix in sorted(REPLY_PREFIXES, key=len, reverse=True)
+)
+# Like ANNOUNCE_RE, a reply prefix counts only at the start and must be followed
+# by end of input or a separator, so "replying" and possessive "reply's" do not
+# count as prefixes.
+REPLY_RE = re.compile(rf"(?i)^\s*,?\s*(?:{_REPLY_PREFIX_PATTERN})(?:[\s,;:.!?]+|$)")
+
+_REPLY_BARE_PATTERN = "|".join(
+    _phrase_pattern(stem) for stem in sorted(REPLY_STEMS, key=len, reverse=True)
+)
+REPLY_BARE_RE = re.compile(rf"(?i)^\s*(?:{_REPLY_BARE_PATTERN})(?:\s+(?:that|with))?[\s.,;:!?]*$")
 
 _CANCEL_PHRASES = ("cancel", "never mind", "nevermind", "stop", "forget it", "nothing")
 _CANCEL_PATTERN = "|".join(
