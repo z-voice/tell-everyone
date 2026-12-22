@@ -18,6 +18,7 @@ from homeassistant.components.stt import (
 )
 from homeassistant.components.stt.const import DATA_COMPONENT
 from homeassistant.core import Context, HomeAssistant, SupportsResponse
+from homeassistant.helpers import area_registry as ar
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -34,6 +35,7 @@ from custom_components.z_voice_tell_everyone.const import (
     DOMAIN,
     PENDING_ANNOUNCE_SECONDS,
 )
+from custom_components.z_voice_tell_everyone.rooms import match_room_prefix, room_names
 from custom_components.z_voice_tell_everyone.stt import TellEveryoneSTTEntity
 
 from .conftest import collect_chunks, make_sine_pcm
@@ -296,6 +298,109 @@ async def test_bare_announce_prefix_is_never_stored(hass: HomeAssistant) -> None
     assert result is fake.result
     assert store.active() == []
     assert store.has_pending_announce() is True
+
+
+async def test_room_announcement_is_stored_and_trimmed_with_cache_all_off(
+    hass: HomeAssistant, area_registry: ar.AreaRegistry
+) -> None:
+    """A room announcement is stored as an announcement and trimmed when cache-all is off."""
+    kitchen = area_registry.async_create("Kitchen")
+    fake = FakeWrappedSTT()
+    text = "Tell kitchen dinner is ready"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    pcm = make_sine_pcm(16000, 600, 440.0, 10000.0)
+    pcm += bytes(200 * 32)
+    pcm += make_sine_pcm(16000, 400, 440.0, 10000.0)
+    match = match_room_prefix(text, room_names(hass))
+    assert match is not None
+    room, prefix = match
+    assert room.area_id == kitchen.id
+    expected_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, prefix, {})
+    assert expected_offset > 0
+
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: False})
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([pcm[:5000], pcm[5000:]])
+    )
+
+    assert result is fake.result
+    clips_list = hass.data[DOMAIN].active()
+    assert len(clips_list) == 1
+    clip = clips_list[0]
+    assert clip.text == text
+    assert clip.is_announce is True
+    assert clip.has_food is True
+    assert clip.pcm == pcm
+    assert clip.trim_offset == expected_offset
+    assert clip.trim_offset % 2 == 0
+
+
+async def test_room_prefix_wins_over_house_wide_stem_for_trimming(
+    hass: HomeAssistant, area_registry: ar.AreaRegistry
+) -> None:
+    """ "Announce to the kitchen ..." trims the whole room prefix, not just "Announce"."""
+    area_registry.async_create("Kitchen")
+    fake = FakeWrappedSTT()
+    text = "Announce to the kitchen dinner is ready"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    pcm = make_sine_pcm(16000, 300, 440.0, 10000.0)
+    pcm += bytes(150 * 32)
+    pcm += make_sine_pcm(16000, 700, 440.0, 10000.0)
+    pcm += bytes(200 * 32)
+    pcm += make_sine_pcm(16000, 400, 440.0, 10000.0)
+    match = match_room_prefix(text, room_names(hass))
+    assert match is not None
+    room_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, match[1], {})
+    stem_offset = audio.find_prefix_end(pcm, 16000, 2, 1, text, "Announce", {})
+    assert room_offset > stem_offset
+
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: False})
+    await wrapper.async_process_audio_stream(make_metadata(), collect_chunks([pcm]))
+
+    clips_list = hass.data[DOMAIN].active()
+    assert len(clips_list) == 1
+    assert clips_list[0].trim_offset == room_offset
+
+
+async def test_bare_room_phrase_is_never_stored(
+    hass: HomeAssistant, area_registry: ar.AreaRegistry
+) -> None:
+    """A bare room phrase does not become a stored clip, even with cache-all on."""
+    area_registry.async_create("Kitchen")
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake, options={CONF_CACHE_ALL_VOICE: True})
+
+    fake.result = SpeechResult("tell kitchen", SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02"])
+    )
+
+    assert result is fake.result
+    assert hass.data[DOMAIN].active() == []
+
+
+async def test_pending_followup_with_room_prefix_takes_normal_path(
+    hass: HomeAssistant, area_registry: ar.AreaRegistry
+) -> None:
+    """A follow-up that repeats a room prefix is left on the normal path."""
+    area_registry.async_create("Kitchen")
+    fake = FakeWrappedSTT()
+    wrapper, _entry = await setup_integration(hass, fake)
+    store = hass.data[DOMAIN]
+    store.start_pending_announce(PENDING_ANNOUNCE_SECONDS)
+
+    text = "tell kitchen the meeting starts now"
+    fake.result = SpeechResult(text, SpeechResultState.SUCCESS)
+    result = await wrapper.async_process_audio_stream(
+        make_metadata(), collect_chunks([b"\x01\x02" * 32])
+    )
+
+    assert result is fake.result
+    assert result.text == text
+    assert store.has_pending_announce() is False
+    clips_list = store.active()
+    assert [clip.text for clip in clips_list] == [text]
+    assert clips_list[0].is_announce is True
 
 
 async def test_pending_followup_rewrites_and_stores_announcement(

@@ -55,6 +55,7 @@ class ClipStore:
         channels: int,
         ttl_seconds: float | None = None,
         trim_offset: int = 0,
+        is_announce: bool | None = None,
     ) -> Clip:
         """Create and store a clip, returning it."""
         now = time.monotonic()
@@ -63,11 +64,12 @@ class ClipStore:
         frame_align = max(1, int(width) * int(channels))
         trim_offset = max(0, min(int(trim_offset), len(pcm_bytes)))
         trim_offset -= trim_offset % frame_align
+        announce = bool(ANNOUNCE_RE.search(text)) if is_announce is None else is_announce
         clip = Clip(
             id=secrets.token_urlsafe(16),
             entry_id=entry_id,
             text=text,
-            is_announce=bool(ANNOUNCE_RE.search(text)),
+            is_announce=announce,
             has_food=bool(FOOD_RE.search(text)),
             pcm=pcm_bytes,
             rate=int(rate),

@@ -39,6 +39,7 @@ from .const import (
     DEFAULT_OPTIONS,
     DEFAULT_TTL_SECONDS,
 )
+from .rooms import is_bare_room_phrase, match_room_prefix, room_names
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -173,14 +174,16 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             return result
 
         text = result.text
-        if ANNOUNCE_BARE_RE.search(text):
+        names = room_names(self.hass)
+        if ANNOUNCE_BARE_RE.search(text) or is_bare_room_phrase(text, names):
             return result
 
+        room_match = match_room_prefix(text, names)
         store = self.hass.data.get(CLIP_STORE)
         if isinstance(store, ClipStore) and store.take_pending_announce():
             if CANCEL_RE.search(text):
                 return result
-            if ANNOUNCE_RE.search(text) is None:
+            if ANNOUNCE_RE.search(text) is None and room_match is None:
                 rewritten = SpeechResult(f"tell everyone {text}", result.result)
                 self._cache_result(metadata, rewritten, captured, trim_prefix=False)
                 return rewritten
@@ -207,7 +210,10 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             return
 
         options = {**DEFAULT_OPTIONS, **self._entry.options}
-        if not options[CONF_CACHE_ALL_VOICE] and ANNOUNCE_RE.search(result.text) is None:
+        room_match = match_room_prefix(result.text, room_names(self.hass))
+        announce_match = ANNOUNCE_RE.match(result.text)
+        is_announce = announce_match is not None or room_match is not None
+        if not options[CONF_CACHE_ALL_VOICE] and not is_announce:
             return
 
         rate = int(metadata.sample_rate)
@@ -216,15 +222,21 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
         pcm = bytes(captured)
 
         trim_offset = 0
-        match = ANNOUNCE_RE.match(result.text)
-        if trim_prefix and match is not None:
+        # A room prefix ("announce to the kitchen") also starts with a house-wide stem
+        # ("announce"), so the longer room prefix must win.
+        prefix: str | None = None
+        if room_match is not None:
+            prefix = room_match[1]
+        elif announce_match is not None:
+            prefix = announce_match.group(0)
+        if trim_prefix and prefix is not None:
             trim_offset = audio.find_prefix_end(
                 pcm,
                 rate,
                 width,
                 channels,
                 result.text,
-                match.group(0),
+                prefix,
                 self._entry.options,
             )
 
@@ -240,4 +252,5 @@ class TellEveryoneSTTEntity(SpeechToTextEntity):
             channels=channels,
             ttl_seconds=self._entry.options.get(CONF_TTL_SECONDS, DEFAULT_TTL_SECONDS),
             trim_offset=trim_offset,
+            is_announce=is_announce,
         )
