@@ -62,6 +62,8 @@ mind"* or *"cancel"* to stop.
 
 Ordinary commands spoken in between ("turn on the kitchen light") are skipped.
 
+A repeat always plays on the satellite you asked, even one set to never announce or quiet.
+
 **Chimes:** every announcement and repeat starts with a short two-note chime. Announcements that
 mention dinner, lunch, breakfast, supper, brunch, food, eat, eating, pizza, tacos, burgers, pancakes
 or meal start with a dinner triangle instead, or with your own sound if you set **Dinner bell
@@ -74,6 +76,9 @@ Open the integration entry and choose **Configure**.
 | Option | Default | What it does |
 | --- | --- | --- |
 | Cache all voice | Off | Keep every voice command in memory for automations, not just announcements |
+| Play on the satellite you spoke to | On | Also play house-wide announcements on the satellite that recorded them |
+| Never announce on | *(none)* | Satellites that never play house-wide announcements |
+| Quiet satellites / quiet hours | *(none)* / 21:00–07:00 | Satellites that skip house-wide announcements during these hours (the window may cross midnight) |
 | Keep clips for (seconds) | 300 | How long recordings stay in memory |
 | Minimum / maximum trim (ms) | 450 / 2500 | Where to look for the pause after the wake phrase |
 | Fallback trim (ms) | 1000 | How much to cut when no clear pause is found |

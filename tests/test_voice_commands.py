@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, time
 from typing import Any
 
 import pytest
@@ -20,6 +21,11 @@ from custom_components.z_voice_tell_everyone import http, triggers
 from custom_components.z_voice_tell_everyone.clips import ClipStore
 from custom_components.z_voice_tell_everyone.const import (
     CONF_DINNER_BELL_MEDIA_ID,
+    CONF_EXCLUDED_SATELLITES,
+    CONF_PLAY_ON_ASKING_SATELLITE,
+    CONF_QUIET_END,
+    CONF_QUIET_SATELLITES,
+    CONF_QUIET_START,
     CONF_STT_ENTITY_ID,
     DOMAIN,
 )
@@ -96,6 +102,179 @@ def _add_satellite(
     hass.states.async_set(entity_id, "idle", {"supported_features": features})
 
 
+def _freeze_now(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    """Make triggers read the given local time."""
+
+    def _now(*_args: object, **_kwargs: object) -> datetime:
+        return moment
+
+    monkeypatch.setattr(triggers.dt_util, "now", _now)
+
+
+def _house_options(**overrides: object) -> dict[str, object]:
+    """Return satellite targeting options with defaults overridden."""
+    options: dict[str, object] = {
+        CONF_PLAY_ON_ASKING_SATELLITE: True,
+        CONF_EXCLUDED_SATELLITES: [],
+        CONF_QUIET_SATELLITES: [],
+        CONF_QUIET_START: "21:00:00",
+        CONF_QUIET_END: "07:00:00",
+    }
+    options.update(overrides)
+    return options
+
+
+def test_house_targets_removes_excluded_and_keeps_order() -> None:
+    """Excluded satellites are dropped without changing the remaining order."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.living", "assist_satellite.bedroom"]
+    result = triggers.house_targets(
+        targets,
+        _house_options(**{CONF_EXCLUDED_SATELLITES: ["assist_satellite.living"]}),
+        "assist_satellite.kitchen",
+        time(12, 0),
+    )
+    assert result == ["assist_satellite.kitchen", "assist_satellite.bedroom"]
+
+
+def test_house_targets_keeps_asking_satellite_by_default_and_when_enabled() -> None:
+    """The asking satellite is included unless the option explicitly turns it off."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.living"]
+    assert (
+        triggers.house_targets(
+            targets,
+            {},
+            "assist_satellite.kitchen",
+            time(12, 0),
+        )
+        == targets
+    )
+    assert (
+        triggers.house_targets(
+            targets,
+            _house_options(**{CONF_PLAY_ON_ASKING_SATELLITE: True}),
+            "assist_satellite.kitchen",
+            time(12, 0),
+        )
+        == targets
+    )
+
+
+def test_house_targets_skips_asking_satellite_when_disabled() -> None:
+    """Turning off playback on the asking satellite removes only that satellite."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.living"]
+    result = triggers.house_targets(
+        targets,
+        _house_options(**{CONF_PLAY_ON_ASKING_SATELLITE: False}),
+        "assist_satellite.kitchen",
+        time(12, 0),
+    )
+    assert result == ["assist_satellite.living"]
+    assert (
+        triggers.house_targets(
+            targets,
+            _house_options(**{CONF_PLAY_ON_ASKING_SATELLITE: False}),
+            None,
+            time(12, 0),
+        )
+        == targets
+    )
+
+
+@pytest.mark.parametrize(
+    ("moment", "expected"),
+    [
+        (time(21, 0), []),
+        (time(23, 0), []),
+        (time(6, 59), []),
+        (time(7, 0), ["assist_satellite.bedroom"]),
+        (time(12, 0), ["assist_satellite.bedroom"]),
+    ],
+)
+def test_house_targets_quiet_window_crossing_midnight(moment: time, expected: list[str]) -> None:
+    """A quiet window with start after end covers [start, end) across midnight."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.bedroom"]
+    result = triggers.house_targets(
+        targets,
+        _house_options(**{CONF_QUIET_SATELLITES: ["assist_satellite.bedroom"]}),
+        "assist_satellite.kitchen",
+        moment,
+    )
+    assert result == ["assist_satellite.kitchen", *expected]
+
+
+@pytest.mark.parametrize(
+    ("moment", "expected"),
+    [
+        (time(8, 59), ["assist_satellite.bedroom"]),
+        (time(9, 0), []),
+        (time(12, 0), []),
+        (time(17, 0), ["assist_satellite.bedroom"]),
+    ],
+)
+def test_house_targets_quiet_window_within_one_day(moment: time, expected: list[str]) -> None:
+    """A same-day quiet window covers [start, end)."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.bedroom"]
+    result = triggers.house_targets(
+        targets,
+        _house_options(
+            **{
+                CONF_QUIET_SATELLITES: ["assist_satellite.bedroom"],
+                CONF_QUIET_START: "09:00:00",
+                CONF_QUIET_END: "17:00:00",
+            }
+        ),
+        "assist_satellite.kitchen",
+        moment,
+    )
+    assert result == ["assist_satellite.kitchen", *expected]
+
+
+def test_house_targets_start_equals_end_has_no_quiet_hours() -> None:
+    """Equal quiet start and end times never mute a satellite."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.bedroom"]
+    result = triggers.house_targets(
+        targets,
+        _house_options(
+            **{
+                CONF_QUIET_SATELLITES: ["assist_satellite.bedroom"],
+                CONF_QUIET_START: "21:00:00",
+                CONF_QUIET_END: "21:00:00",
+            }
+        ),
+        "assist_satellite.kitchen",
+        time(21, 0),
+    )
+    assert result == targets
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("not-a-time", "07:00:00"),
+        ("21:00:00", "not-a-time"),
+        ("25:00:00", "07:00:00"),
+        ("21:00:00", "99:99:99"),
+        (None, "07:00:00"),
+    ],
+)
+def test_house_targets_invalid_quiet_times_has_no_quiet_hours(start: object, end: object) -> None:
+    """Invalid stored quiet hours are ignored instead of raising."""
+    targets = ["assist_satellite.kitchen", "assist_satellite.bedroom"]
+    result = triggers.house_targets(
+        targets,
+        _house_options(
+            **{
+                CONF_QUIET_SATELLITES: ["assist_satellite.bedroom"],
+                CONF_QUIET_START: start,
+                CONF_QUIET_END: end,
+            }
+        ),
+        "assist_satellite.kitchen",
+        time(23, 0),
+    )
+    assert result == targets
+
+
 async def test_announce_food_plays_fx_on_all_satellites(
     hass: HomeAssistant, sleeps: list[float]
 ) -> None:
@@ -159,6 +338,121 @@ async def test_announce_skips_satellites_without_announce_feature(
     assert _speech(result) == "Telling everyone."
     assert len(calls) == 1
     assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
+
+
+async def test_announce_skips_excluded_and_quiet_satellites(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Announce drops excluded satellites and quiet satellites during quiet hours."""
+    entry = await _setup_entry(
+        hass,
+        options={
+            CONF_EXCLUDED_SATELLITES: ["assist_satellite.kitchen"],
+            CONF_QUIET_SATELLITES: ["assist_satellite.living"],
+            CONF_QUIET_START: "21:00:00",
+            CONF_QUIET_END: "07:00:00",
+        },
+    )
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_satellite(hass, "assist_satellite.bedroom")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _freeze_now(monkeypatch, datetime(2026, 1, 1, 23, 0, 0))
+
+    result = await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.bedroom"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.bedroom"]
+
+
+async def test_announce_skips_asking_satellite_when_option_is_off(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Announce leaves out the asking satellite when play_on_asking_satellite is off."""
+    entry = await _setup_entry(
+        hass,
+        options={CONF_PLAY_ON_ASKING_SATELLITE: False},
+    )
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _freeze_now(monkeypatch, datetime(2026, 1, 1, 12, 0, 0))
+
+    result = await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.living"]
+
+
+async def test_announce_skips_asking_satellite_resolved_from_device(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The asking satellite found through the device registry is skipped when off."""
+    entry = await _setup_entry(
+        hass,
+        options={CONF_PLAY_ON_ASKING_SATELLITE: False},
+    )
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.living")
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={("test", "porch-device")},
+    )
+    porch = er.async_get(hass).async_get_or_create(
+        "assist_satellite",
+        "test",
+        "porch-unique-id",
+        suggested_object_id="porch",
+        device_id=device.id,
+    )
+    _add_satellite(hass, porch.entity_id)
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _freeze_now(monkeypatch, datetime(2026, 1, 1, 12, 0, 0))
+
+    result = await triggers_converse(hass, "tell everyone dinner is ready", device_id=device.id)
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.living"]
+
+
+async def test_announce_plays_nothing_when_no_targets_remain(
+    hass: HomeAssistant,
+    sleeps: list[float],
+) -> None:
+    """Announce makes no service call when every satellite is filtered out."""
+    entry = await _setup_entry(
+        hass,
+        options={CONF_EXCLUDED_SATELLITES: ["assist_satellite.kitchen"]},
+    )
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+
+    result = await triggers_converse(
+        hass, "tell everyone dinner is ready", satellite_id="assist_satellite.kitchen"
+    )
+    await hass.async_block_till_done()
+
+    assert _speech(result) == "Telling everyone."
+    assert calls == []
 
 
 async def test_announce_dinner_bell_plays_bell_then_clean_clip(
@@ -254,6 +548,36 @@ async def test_repeat_non_food_plays_fx_url(hass: HomeAssistant, sleeps: list[fl
         f"{BASE_URL}/api/z_voice_tell_everyone/clip/{announce.id}_fx.wav"
     )
     assert [delay for delay in sleeps if delay] == [1.5]
+
+
+async def test_repeat_on_excluded_quiet_satellite_still_plays_there(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeat ignores satellite targeting and quiet-hour options."""
+    entry = await _setup_entry(
+        hass,
+        options={
+            CONF_PLAY_ON_ASKING_SATELLITE: False,
+            CONF_EXCLUDED_SATELLITES: ["assist_satellite.kitchen"],
+            CONF_QUIET_SATELLITES: ["assist_satellite.kitchen"],
+            CONF_QUIET_START: "21:00:00",
+            CONF_QUIET_END: "07:00:00",
+        },
+    )
+    calls = async_mock_service(hass, "assist_satellite", "announce")
+    _add_satellite(hass, "assist_satellite.kitchen")
+    _add_satellite(hass, "assist_satellite.living")
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _freeze_now(monkeypatch, datetime(2026, 1, 1, 23, 0, 0))
+
+    result = await triggers_converse(hass, "repeat", satellite_id="assist_satellite.kitchen")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(calls) == 1
+    assert calls[0].data["entity_id"] == ["assist_satellite.kitchen"]
 
 
 async def test_repeat_uses_device_registry_when_satellite_id_missing(
@@ -701,6 +1025,50 @@ async def test_bare_announce_plays_matching_clip_after_ask_question(
     )
     assert announces[0].data["preannounce"] is False
     assert [delay for delay in sleeps if delay] == []
+
+
+async def test_bare_announce_applies_satellite_and_quiet_filters(
+    hass: HomeAssistant,
+    sleeps: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two-step announce path applies excluded, quiet and asking-satellite filters."""
+    entry = await _setup_entry(
+        hass,
+        options={
+            CONF_PLAY_ON_ASKING_SATELLITE: False,
+            CONF_EXCLUDED_SATELLITES: ["assist_satellite.kitchen"],
+            CONF_QUIET_SATELLITES: ["assist_satellite.living"],
+            CONF_QUIET_START: "21:00:00",
+            CONF_QUIET_END: "07:00:00",
+        },
+    )
+    announces = async_mock_service(hass, "assist_satellite", "announce")
+    questions = async_mock_service(
+        hass,
+        "assist_satellite",
+        "ask_question",
+        response={"id": None, "sentence": "tell everyone dinner is ready"},
+        supports_response=SupportsResponse.ONLY,
+    )
+    _add_satellite(hass, "assist_satellite.kitchen", features=ANNOUNCE_FEATURE)
+    _add_satellite(hass, "assist_satellite.living", features=ANNOUNCE_FEATURE)
+    _add_satellite(
+        hass,
+        "assist_satellite.bedroom",
+        features=ANNOUNCE_FEATURE | START_CONVERSATION_FEATURE,
+    )
+    _add_satellite(hass, "assist_satellite.porch", features=ANNOUNCE_FEATURE)
+    _add_clip(hass, entry, "tell everyone dinner is ready")
+    _freeze_now(monkeypatch, datetime(2026, 1, 1, 23, 0, 0))
+
+    result = await triggers_converse(hass, "tell everyone", satellite_id="assist_satellite.bedroom")
+    await hass.async_block_till_done()
+
+    assert _speech(result) == ""
+    assert len(questions) == 1
+    assert len(announces) == 1
+    assert announces[0].data["entity_id"] == ["assist_satellite.porch"]
 
 
 async def test_bare_announce_never_mind_plays_nothing(

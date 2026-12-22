@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, TypeIs
 
 from homeassistant.components.conversation.agent_manager import get_agent_manager
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from .clips import Clip, ClipStore
 from .const import (
@@ -19,6 +22,16 @@ from .const import (
     CANCEL_RE,
     CLIP_STORE,
     CONF_DINNER_BELL_MEDIA_ID,
+    CONF_EXCLUDED_SATELLITES,
+    CONF_PLAY_ON_ASKING_SATELLITE,
+    CONF_QUIET_END,
+    CONF_QUIET_SATELLITES,
+    CONF_QUIET_START,
+    DEFAULT_EXCLUDED_SATELLITES,
+    DEFAULT_PLAY_ON_ASKING_SATELLITE,
+    DEFAULT_QUIET_END,
+    DEFAULT_QUIET_SATELLITES,
+    DEFAULT_QUIET_START,
     DOMAIN,
     PENDING_ANNOUNCE_SECONDS,
     REPEAT_SENTENCES,
@@ -118,6 +131,62 @@ def _dinner_bell_media_id(hass: HomeAssistant, clip: Clip) -> str:
     return media_id if media_id.strip() else ""
 
 
+def _is_string_list(value: object) -> TypeIs[list[str]]:
+    """Return whether a stored option is a list of strings."""
+    if not isinstance(value, list):
+        return False
+    # isinstance(value, list) only narrows the elements to Unknown in pyright.
+    return all(isinstance(item, str) for item in value)  # pyright: ignore[reportUnknownVariableType]
+
+
+def _option_strings(options: Mapping[str, object], key: str, default: list[str]) -> set[str]:
+    """Return a stored satellite-list option as a set, ignoring invalid data."""
+    value = options.get(key, default)
+    return set(value) if _is_string_list(value) else set()
+
+
+def _option_time(options: Mapping[str, object], key: str, default: str) -> datetime.time | None:
+    """Return a stored time option, or None when it is missing or invalid."""
+    value = options.get(key, default)
+    if not isinstance(value, str):
+        return None
+    return dt_util.parse_time(value)
+
+
+def house_targets(
+    all_targets: list[str],
+    options: Mapping[str, object],
+    asking_satellite: str | None,
+    now: datetime.time,
+) -> list[str]:
+    """Return the house-wide announcement targets allowed by the options."""
+    excluded = _option_strings(options, CONF_EXCLUDED_SATELLITES, DEFAULT_EXCLUDED_SATELLITES)
+    quiet = _option_strings(options, CONF_QUIET_SATELLITES, DEFAULT_QUIET_SATELLITES)
+
+    play_on_asking = options.get(CONF_PLAY_ON_ASKING_SATELLITE, DEFAULT_PLAY_ON_ASKING_SATELLITE)
+    skip_asking = asking_satellite is not None and play_on_asking is False
+
+    quiet_start = _option_time(options, CONF_QUIET_START, DEFAULT_QUIET_START)
+    quiet_end = _option_time(options, CONF_QUIET_END, DEFAULT_QUIET_END)
+    quiet_now = False
+    if quiet_start is not None and quiet_end is not None and quiet_start != quiet_end:
+        if quiet_start < quiet_end:
+            quiet_now = quiet_start <= now < quiet_end
+        else:
+            quiet_now = now >= quiet_start or now < quiet_end
+
+    targets: list[str] = []
+    for target in all_targets:
+        if target in excluded:
+            continue
+        if skip_asking and target == asking_satellite:
+            continue
+        if quiet_now and target in quiet:
+            continue
+        targets.append(target)
+    return targets
+
+
 def _repeat_targets(
     hass: HomeAssistant, satellite_id: str | None, device_id: str | None
 ) -> list[str]:
@@ -154,10 +223,15 @@ async def _play_on_targets(hass: HomeAssistant, clip: Clip, targets: list[str]) 
     await _announce(hass, targets, url)
 
 
-async def _play_announce(hass: HomeAssistant, clip: Clip) -> None:
-    """Wait for the asking satellite's reply, then play on every satellite."""
+async def _play_announce(hass: HomeAssistant, clip: Clip, asking_satellite: str | None) -> None:
+    """Wait for the asking satellite's reply, then play on the house targets."""
     await asyncio.sleep(ANNOUNCE_DELAY_S)
-    targets = _all_satellites(hass)
+    targets = house_targets(
+        _all_satellites(hass),
+        clip_options(hass, clip),
+        asking_satellite,
+        dt_util.now().time(),
+    )
     if not targets:
         return
     await _play_on_targets(hass, clip, targets)
@@ -222,7 +296,12 @@ async def _ask_for_announcement(hass: HomeAssistant, satellite_id: str) -> None:
     if clip is None:
         _LOGGER.debug("No matching clip for answer on %s: %s", satellite_id, sentence)
         return
-    targets = _all_satellites(hass)
+    targets = house_targets(
+        _all_satellites(hass),
+        clip_options(hass, clip),
+        satellite_id,
+        dt_util.now().time(),
+    )
     if not targets:
         return
     await _play_on_targets(hass, clip, targets)
@@ -245,7 +324,10 @@ def async_register_triggers(hass: HomeAssistant) -> CALLBACK_TYPE:
         clip = store.find_recent_by_text(user_input.text) if store is not None else None
         if clip is None:
             return REPLY_NO_RECORDING
-        hass.async_create_background_task(_play_announce(hass, clip), name=f"{DOMAIN}_announce")
+        asking_satellite = _asking_satellite(hass, user_input.satellite_id, user_input.device_id)
+        hass.async_create_background_task(
+            _play_announce(hass, clip, asking_satellite), name=f"{DOMAIN}_announce"
+        )
         return REPLY_ANNOUNCE
 
     async def repeat_callback(user_input: ConversationInput, result: RecognizeResult) -> str:

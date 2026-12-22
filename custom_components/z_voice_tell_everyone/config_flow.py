@@ -27,14 +27,20 @@ from homeassistant.helpers.selector import (
     Selector,
     TextSelector,  # pyright: ignore[reportUnknownVariableType]
     TextSelectorConfig,
+    TimeSelector,  # pyright: ignore[reportUnknownVariableType]
 )
 
 from .const import (
     CONF_CACHE_ALL_VOICE,
     CONF_DINNER_BELL_MEDIA_ID,
+    CONF_EXCLUDED_SATELLITES,
     CONF_FALLBACK_TRIM_MS,
     CONF_MAX_TRIM_MS,
     CONF_MIN_TRIM_MS,
+    CONF_PLAY_ON_ASKING_SATELLITE,
+    CONF_QUIET_END,
+    CONF_QUIET_SATELLITES,
+    CONF_QUIET_START,
     CONF_SILENCE_RMS_THRESHOLD,
     CONF_STT_ENTITY_ID,
     CONF_TRIANGLE_BASE_FREQ,
@@ -149,6 +155,53 @@ class ZVoiceTellEveryoneOptionsFlow(OptionsFlow):
                             DEFAULT_OPTIONS[CONF_CACHE_ALL_VOICE],
                         ),
                     ): BooleanSelector(),
+                    probatio.Optional(
+                        CONF_PLAY_ON_ASKING_SATELLITE,
+                        default=current.get(
+                            CONF_PLAY_ON_ASKING_SATELLITE,
+                            DEFAULT_OPTIONS[CONF_PLAY_ON_ASKING_SATELLITE],
+                        ),
+                    ): BooleanSelector(),
+                    # Suggest the saved list but fall back to the empty default, so clearing
+                    # every satellite (the form then omits the field) really saves [].
+                    probatio.Optional(
+                        CONF_EXCLUDED_SATELLITES,
+                        default=DEFAULT_OPTIONS[CONF_EXCLUDED_SATELLITES],
+                        description={
+                            "suggested_value": current.get(
+                                CONF_EXCLUDED_SATELLITES, DEFAULT_OPTIONS[CONF_EXCLUDED_SATELLITES]
+                            )
+                        },
+                    ): EntitySelector(
+                        EntitySelectorConfig(domain="assist_satellite", multiple=True)
+                    ),
+                    # Suggest the saved list but fall back to the empty default, so clearing
+                    # every satellite (the form then omits the field) really saves [].
+                    probatio.Optional(
+                        CONF_QUIET_SATELLITES,
+                        default=DEFAULT_OPTIONS[CONF_QUIET_SATELLITES],
+                        description={
+                            "suggested_value": current.get(
+                                CONF_QUIET_SATELLITES, DEFAULT_OPTIONS[CONF_QUIET_SATELLITES]
+                            )
+                        },
+                    ): EntitySelector(
+                        EntitySelectorConfig(domain="assist_satellite", multiple=True)
+                    ),
+                    probatio.Optional(
+                        CONF_QUIET_START,
+                        default=current.get(
+                            CONF_QUIET_START,
+                            DEFAULT_OPTIONS[CONF_QUIET_START],
+                        ),
+                    ): TimeSelector(),
+                    probatio.Optional(
+                        CONF_QUIET_END,
+                        default=current.get(
+                            CONF_QUIET_END,
+                            DEFAULT_OPTIONS[CONF_QUIET_END],
+                        ),
+                    ): TimeSelector(),
                     probatio.Optional(
                         CONF_TTL_SECONDS,
                         default=current.get(CONF_TTL_SECONDS, DEFAULT_OPTIONS[CONF_TTL_SECONDS]),
